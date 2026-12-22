@@ -4,13 +4,17 @@
 Input is one bounded hook JSON object. Only the named session's regular main
 transcript is read, at most its final 12 MiB. Token usage is the latest complete
 eligible request after any compaction boundary, not cumulative billing usage.
-The window is a configured figure, not one read from the model.
+The window is Claude Code's auto-compact window, where the hook can see one: the
+variable CLAUDE_CODE_AUTO_COMPACT_WINDOW, then the user settings file, which
+/autocompact writes. Otherwise it is Claude Code's documented default for the
+model: 400,000 tokens with a native 1M window, 200,000 for any other name.
 
 State contains only a session identifier and the highest reminded band. It is
 locked without waiting and atomically replaced. Errors produce no reminder.
 CONTEXT_NUDGE_WINDOW_TOKENS overrides the window; CONTEXT_NUDGE_STATE_DIR
-overrides the state directory, ~/.local/state/context-nudge by default. No
-model, checkpoint or network call is made.
+overrides the state directory, ~/.local/state/context-nudge by default;
+CONTEXT_NUDGE_SETTINGS_PATH names another settings file. No model, checkpoint
+or network call is made.
 """
 
 from __future__ import annotations
@@ -31,6 +35,15 @@ TAIL_LIMIT = 12 * 1024 * 1024
 LINE_LIMIT = 1024 * 1024
 STATE_LIMIT = 4096
 TOKEN_LIMIT = 1_000_000_000
+SETTINGS_LIMIT = 1024 * 1024
+# Claude Code's documentation, "Default auto-compact thresholds", as read on 22 December 2026
+# (https://code.claude.com/docs/en/model-config#default-auto-compact-thresholds): these models have a native 1M window
+# and compact near 400,000 tokens by default; the others have a window of 200,000.
+DEFAULT_1M_MODELS, DEFAULT_OTHERS = 400_000, 200_000
+NATIVE_1M_FROM = {"fable": (0, 0), "sonnet": (5, 0), "haiku": (5, 5), "opus": (4, 7)}
+MODEL_NAME = re.compile(r"claude-([a-z]+)-([0-9]{1,2})(?:-([0-9]{1,2}))?(?![0-9])")
+WINDOW_MINIMUM = 100_000
+HARNESS_WINDOW = re.compile(r"([1-9][0-9]{0,9})([kKmM]?)\Z")
 EVENTS = frozenset({"PostToolUse", "UserPromptSubmit"})
 TOKEN_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
@@ -114,7 +127,64 @@ def latest_usage(data, session_id):
     return latest
 
 
-def window_size(model, env):
+def settings_path(env):
+    override = env.get("CONTEXT_NUDGE_SETTINGS_PATH")
+    if isinstance(override, str) and override:
+        return Path(override).expanduser()
+    return Path.home() / ".claude" / "settings.json"
+
+
+def harness_window(value):
+    """CLAUDE_CODE_AUTO_COMPACT_WINDOW as tokens (digits, or digits with k or M), or None when unset or unusable.
+
+    Claude Code takes a smaller number than 100,000 as 100,000."""
+    match = HARNESS_WINDOW.match(value) if isinstance(value, str) else None
+    if match is None:
+        return None
+    window = int(match.group(1)) * {"": 1, "k": 1000, "m": 1_000_000}[match.group(2).lower()]
+    return max(window, WINDOW_MINIMUM) if window <= TOKEN_LIMIT else None
+
+
+def configured_window(model, path):
+    """The auto-compact window in Claude Code's user settings for this model, in tokens, or None.
+
+    /autocompact saves it as modelSettings[MODEL].autoCompactWindow; a top-level autoCompactWindow is read second.
+    A file that is missing, not a regular file, too large, not a JSON object, or a figure out of range counts as not set."""
+    try:
+        with open(os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK), "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            raw = handle.read(SETTINGS_LIMIT + 1)
+        if len(raw) > SETTINGS_LIMIT:
+            return None
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    found = []
+    per_model = data.get("modelSettings")
+    if isinstance(per_model, dict) and isinstance(model, str):
+        entry = per_model.get(model.split("[", 1)[0])
+        if isinstance(entry, dict):
+            found.append(entry.get("autoCompactWindow"))
+    found.append(data.get("autoCompactWindow"))
+    for value in found:
+        if type(value) is int and WINDOW_MINIMUM <= value <= TOKEN_LIMIT:
+            return value
+    return None
+
+
+def default_window(model):
+    """Claude Code's documented default for a Claude model; the smaller figure for a name this script does not know."""
+    match = MODEL_NAME.match(model) if isinstance(model, str) else None
+    if match is None or match.group(1) not in NATIVE_1M_FROM:
+        return DEFAULT_OTHERS
+    version = (int(match.group(2)), int(match.group(3) or 0))
+    return DEFAULT_1M_MODELS if version >= NATIVE_1M_FROM[match.group(1)] else DEFAULT_OTHERS
+
+
+def window_size(model, env, settings=None):
     override = env.get("CONTEXT_NUDGE_WINDOW_TOKENS")
     if override is not None:
         if not isinstance(override, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", override):
@@ -123,9 +193,14 @@ def window_size(model, env):
         if window > TOKEN_LIMIT:
             raise ValueError("window override exceeds bound")
         return window
-    # A model name that starts claude- counts a 1,000,000-token window, and any other name 200,000. Neither figure is
-    # read from the model: set CONTEXT_NUDGE_WINDOW_TOKENS to the session's own window.
-    return 1_000_000 if isinstance(model, str) and model.startswith("claude-") else 200_000
+    # The order is Claude Code's own: the variable, then the settings, whatever the model is called. What is set by
+    # --autocompact, or in project or managed settings, cannot be seen from here; such a session sets
+    # CONTEXT_NUDGE_WINDOW_TOKENS.
+    harness = harness_window(env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"))
+    if harness is not None:
+        return harness
+    configured = configured_window(model, settings) if settings is not None else None
+    return configured if configured is not None else default_window(model)
 
 
 def current_band(used, window):
@@ -222,7 +297,7 @@ def handle(event, env):
     if usage is None:
         return None
     used, model = usage
-    window = window_size(model, env)
+    window = window_size(model, env, settings_path(env))
     root = env.get("CONTEXT_NUDGE_STATE_DIR")
     if root is None:
         root = Path.home().resolve() / ".local" / "state" / "context-nudge"

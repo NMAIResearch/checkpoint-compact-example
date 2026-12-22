@@ -15,9 +15,11 @@ model's own judgement: the plugin cannot tell a clean point from any other.
 The plugin does not switch off or delay Claude Code's own automatic compaction. If the conversation reaches Claude
 Code's compaction threshold before the session has called the tool, Claude Code compacts it in the usual way, with no
 resume file. A session therefore compacts at a moment it chose only when it reaches its checkpoint first, and that
-depends on how it is told to checkpoint and on Claude Code's compaction settings. In the paired test below, the
-plugin's runs had Claude Code's compaction window raised to 700,000 tokens with `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, so
-that automatic compaction would not come first.
+depends on how it is told to checkpoint and on Claude Code's compaction settings. By [Claude Code's
+documentation](https://code.claude.com/docs/en/model-config#default-auto-compact-thresholds), as read on 22 December
+2026, current models with a native window of 1M tokens compact near 400,000 tokens by default, and others at their context
+limit; `/autocompact` shows and sets a session's window. In the paired test below, the plugin's runs had the window raised
+to 700,000 tokens with `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, so that automatic compaction would not come first.
 
 It is shared as a worked example of one workstation's practice, not as a general product. Read the code and adapt it
 to your own workflow before relying on it.
@@ -63,8 +65,8 @@ not tested. The test does not show that the plugin keeps more of a session than 
 
 ## Requirements
 
-- Claude Code with plugin hooks modules. The plugin's tests and Claude Code's validation passed on Claude Code 2.1.323,
-  and its install and tests on 2.1.325; other versions have not been tested here, and no live session has run this
+- Claude Code with plugin hooks modules. The plugin's tests and Claude Code's validation passed on Claude Code 2.1.356;
+  its install was last tried on 2.1.325. Other versions have not been tested here, and no live session has run this
   package.
 - Linux. The checker reads where an open file is from `/proc/self/fd`, and the reminder locks its state with `fcntl`.
 - Python 3, standard library only, for the checker and the reminder. Their tests were run with Python 3.14 and 3.15;
@@ -140,11 +142,14 @@ Each setting is an environment variable. Set them in the environment Claude Code
 | `CHECKPOINT_COMPACT_ROOT` | `~/.local/state/checkpoint-compact` | The records folder. The checker and the pointer read it, and the plugin passes it to the checker as `--root` when it is set. Give an absolute path. |
 | `CHECKPOINT_COMPACT_PYTHON` | `python3`, found on the `PATH` | The Python the plugin runs the checker with. |
 | `CHECKPOINT_COMPACT_CHECKER` | `checker/checkpoint.py` in the plugin's own folder | The checker the plugin runs, as an absolute path. |
-| `CONTEXT_NUDGE_WINDOW_TOKENS` | 1,000,000 for a model name starting `claude-`, 200,000 for any other | The context window the reminder measures against, a whole number up to 1,000,000,000. |
+| `CHECKPOINT_COMPACT_QUIET_PROMPT` | unset | With the value `1`, the long prompt queued after a compaction is shown as one dim line naming the resume file, unless the row is expanded. The model is given the same prompt either way. Read when a session starts. |
+| `CONTEXT_NUDGE_WINDOW_TOKENS` | Claude Code's own window, as "Optional hooks" below says | The window the reminder measures against, a whole number up to 1,000,000,000. |
+| `CONTEXT_NUDGE_SETTINGS_PATH` | `~/.claude/settings.json` | The Claude Code settings file the reminder reads the window from. |
 | `CONTEXT_NUDGE_STATE_DIR` | `~/.local/state/context-nudge` | Where the reminder keeps one small state file per session. It must be owned by the user who runs the reminder, and no one else may write to it. |
 
-The plugin and the checker treat an empty value as unset. The reminder treats a value it cannot use, an empty one
-included, as an error, and then stays silent.
+The plugin and the checker treat an empty value as unset. The reminder treats a value of `CONTEXT_NUDGE_WINDOW_TOKENS` or
+`CONTEXT_NUDGE_STATE_DIR` that it cannot use, an empty one included, as an error, and then stays silent. An empty
+`CONTEXT_NUDGE_SETTINGS_PATH` counts as unset, and a settings file or a Claude Code window it cannot use counts as not set.
 
 ## Optional hooks
 
@@ -176,8 +181,19 @@ Two scripts in `plugins/checkpoint-compact/checker/` can run as ordinary Claude 
   symlink is opened through it. It always exits 0.
 - **The reminder** reads the latest request's input tokens from the session's own transcript, after the last
   compaction, and adds one line suggesting a checkpoint at 50 and 60 per cent of the window and at every 5 points from
-  80, once for each band. The window is configured, not read from the model, so set `CONTEXT_NUDGE_WINDOW_TOKENS` to
-  your session's real window. It makes no model, checkpoint or network call.
+  80, once for each band. It makes no model, checkpoint or network call. The window is the first of these that is there:
+  1. `CONTEXT_NUDGE_WINDOW_TOKENS`;
+  2. `CLAUDE_CODE_AUTO_COMPACT_WINDOW`;
+  3. the window in your Claude Code user settings, which `/autocompact` writes, for the model or for all models;
+  4. Claude Code's documented default: 400,000 tokens for a model with a native 1M window, 200,000 for any other name.
+
+  An older model run with extended context, and a model named in another way, as some providers and gateways do, fall under
+  the 200,000 of step 4. They are reminded early, unless one of the first three is set.
+
+  Claude Code compacts a little before its window is full, by its documentation at about 367,000 tokens of 400,000. The
+  reminder cannot see a window set with `--autocompact`, in project or managed settings, or by
+  `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`; in such a session set `CONTEXT_NUDGE_WINDOW_TOKENS`. The defaults can change, and
+  then this script has to follow.
 
 ## What it does not do
 
@@ -232,7 +248,10 @@ a FIFO. They do not show how the plugin behaves in a live session.
 sessions, wrote the plugin, the checker and their tests, and made this package. OpenAI Codex wrote the first version of
 the optional reminder and its tests. Claude sessions set up and ran the paired test above: Claude Opus 5.5 sessions
 built its tools and made the measured runs, and a Claude Fable 5.2 session drew their order and launched them. A model
-cannot independently accept its own work. Models are not authors.
+cannot independently accept its own work. Models are not authors. Version 0.3.0, with the reminder's window, the quiet
+prompt line and the shorter transcript lines, was made by Claude Opus 5.6 in Claude Code. Google's Gemini 4 Neon read its
+changes without running them, called them fit after changes and named four points. They are mended here, and the mends
+were not read again.
 
 Reviewed across its versions by OpenAI's GPT-6 Astra and GPT-6.1 Sol, whose lab also wrote the reminder's first version,
 and by Google's Gemini 4 Argon. Still open: what "What it does not do" lists, two narrow test gaps and one error

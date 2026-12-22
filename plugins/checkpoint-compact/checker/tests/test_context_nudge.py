@@ -39,6 +39,9 @@ class ContextNudgeTests(unittest.TestCase):
         self.state = self.root / "state"
         self.env = dict(os.environ)
         self.env.pop("CONTEXT_NUDGE_WINDOW_TOKENS", None)
+        self.env.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
+        self.settings = self.root / "settings.json"
+        self.env["CONTEXT_NUDGE_SETTINGS_PATH"] = str(self.settings)
         self.env["CONTEXT_NUDGE_STATE_DIR"] = str(self.state)
         self.env["PYTHONDONTWRITEBYTECODE"] = "1"
         self.event = {
@@ -133,26 +136,109 @@ class ContextNudgeTests(unittest.TestCase):
         self.env["CONTEXT_NUDGE_WINDOW_TOKENS"] = "400000"
         self.assertEqual(self.invoke(), "")
 
-    def test_every_claude_model_counts_one_million_and_other_names_do_not(self):
+    def test_every_model_with_a_native_1m_window_counts_400k_and_other_names_200k(self):
         claude = ("claude-opus-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5", "claude-haiku-5-5")
         for model in claude:
             with self.subTest(model=model):
-                self.assertEqual(NUDGE.window_size(model, {}), 1_000_000)
-                self.write([request(used=187_267, model=model)])
+                self.assertEqual(NUDGE.window_size(model, {}), 400_000)
+                self.write([request(used=74_907, model=model)])
                 self.assertEqual(self.invoke(), "")
-                self.write([request(used=600_000, model=model)])
+                self.write([request(used=240_000, model=model)])
                 text = self.text(self.invoke())
-                self.assertIn("600000/1000000", text)
+                self.assertIn("240000/400000", text)
                 self.assertIn("next clean point", text)
                 self.write([request(used=100_000, model=model)])
                 self.assertEqual(self.invoke(), "")
-        for model in ("", "unknown-model", "claude", "xclaude-fable-5-2", "gpt-6.1-sol", None):
+        for model in ("claude-opus-5-6", "claude-opus-4-7", "claude-opus-4-8-20260401", "claude-sonnet-5", "claude-sonnet-5-6[1m]",
+                      "claude-opus-10-1"):
+            with self.subTest(model=model):
+                self.assertEqual(NUDGE.window_size(model, {}), 400_000)
+        for model in ("", "unknown-model", "claude", "xclaude-fable-5-2", "gpt-6.1-sol", None,
+                      "claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5-20251001", "claude-sonnet-4-20250514",
+                      "claude-3-5-sonnet-20241022", "claude-unheard-of-1"):
             with self.subTest(model=model):
                 self.assertEqual(NUDGE.window_size(model, {}), 200_000)
+        # A model that compacts at 200,000 tokens is reminded before that.
+        self.write([request(used=120_000, model="claude-opus-4-6")])
+        self.assertIn("120000/200000", self.text(self.invoke()))
         self.assertEqual(NUDGE.window_size("claude-fable-5-2", {"CONTEXT_NUDGE_WINDOW_TOKENS": "300000"}), 300_000)
 
+    def test_the_window_set_in_claude_code_is_the_one_counted(self):
+        fable, opus = "claude-fable-5-2", "claude-opus-5-5"
+        self.settings.write_text(json.dumps({
+            "model": "claude-fable-5-2[1m]",
+            "modelSettings": {fable: {"effortLevel": "high", "autoCompactWindow": 1_000_000}, opus: {"effortLevel": "xhigh"}},
+        }), encoding="utf-8")
+        self.assertEqual(NUDGE.window_size(fable, {}, self.settings), 1_000_000)
+        self.assertEqual(NUDGE.window_size(fable + "[1m]", {}, self.settings), 1_000_000)
+        self.assertEqual(NUDGE.window_size(opus, {}, self.settings), 400_000)
+        self.assertEqual(NUDGE.window_size(fable, {}), 400_000)
+        self.assertEqual(NUDGE.window_size("gpt-6.1-sol", {}, self.settings), 200_000)
+        self.assertEqual(NUDGE.window_size(fable, {"CONTEXT_NUDGE_WINDOW_TOKENS": "300000"}, self.settings), 300_000)
+        self.write([request(used=240_000, model=fable)])
+        self.assertEqual(self.invoke(), "")
+        self.write([request(used=500_000, model=fable)])
+        self.assertIn("500000/1000000", self.text(self.invoke()))
+        self.write([request(used=240_000, model=opus)])
+        self.assertIn("240000/400000", self.text(self.invoke()))
+        self.settings.write_text(json.dumps({"autoCompactWindow": 600_000, "modelSettings": {fable: {}}}), encoding="utf-8")
+        self.assertEqual(NUDGE.window_size(fable, {}, self.settings), 600_000)
+        self.assertEqual(NUDGE.window_size(opus, {}, self.settings), 600_000)
+        self.settings.write_text(json.dumps(
+            {"autoCompactWindow": 600_000, "modelSettings": {fable: {"autoCompactWindow": 800_000}}}), encoding="utf-8")
+        self.assertEqual(NUDGE.window_size(fable, {}, self.settings), 800_000)
+
+    def test_an_unusable_settings_file_or_figure_leaves_the_default(self):
+        fable = "claude-fable-5-2"
+        self.assertEqual(NUDGE.window_size(fable, {}, self.root / "missing.json"), 400_000)
+        self.assertEqual(NUDGE.window_size(fable, {}, self.root), 400_000)
+        pipe = self.root / "a-pipe.json"
+        os.mkfifo(pipe)
+        self.assertEqual(NUDGE.window_size(fable, {}, pipe), 400_000)  # and it does not wait for a writer
+        bodies = ["", "not json", "[]", '"text"', "{\"modelSettings\": []}", "{\"modelSettings\": {\"claude-fable-5-2\": 7}}"]
+        bodies += [json.dumps({"modelSettings": {fable: {"autoCompactWindow": value}}})
+                   for value in (99_999, 0, -5, "1000000", "auto", True, 1e6, None, [1_000_000], 1_000_000_001)]
+        bodies.append(json.dumps({"autoCompactWindow": "600k"}))
+        for body in bodies:
+            with self.subTest(body=body[:60]):
+                self.settings.write_text(body, encoding="utf-8")
+                self.assertEqual(NUDGE.window_size(fable, {}, self.settings), 400_000)
+        self.settings.write_bytes(b"{" + b" " * (1024 * 1024) + b'"autoCompactWindow": 600000}')
+        self.assertEqual(NUDGE.window_size(fable, {}, self.settings), 400_000)
+        self.settings.write_text("not json", encoding="utf-8")
+        self.write([request(used=240_000, model=fable)])
+        self.assertIn("240000/400000", self.text(self.invoke()))
+
+    def test_the_harness_variable_comes_before_the_settings_file(self):
+        fable = "claude-fable-5-2"
+        self.settings.write_text(json.dumps({"modelSettings": {fable: {"autoCompactWindow": 1_000_000}}}), encoding="utf-8")
+        for value, window in (("600k", 600_000), ("600K", 600_000), ("1M", 1_000_000), ("1m", 1_000_000), ("500000", 500_000)):
+            with self.subTest(value=value):
+                self.assertEqual(NUDGE.window_size(fable, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": value}, self.settings), window)
+        for value in ("50k", "99999", "200"):  # Claude Code takes these as its minimum
+            with self.subTest(value=value):
+                self.assertEqual(NUDGE.window_size(fable, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": value}, self.settings), 100_000)
+        for value in ("0", "auto", "", "1.5M", "-600k", "600 k", "2000M", None, 600_000):
+            with self.subTest(value=value):
+                self.assertEqual(NUDGE.window_size(fable, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": value}, self.settings), 1_000_000)
+        env = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "600k", "CONTEXT_NUDGE_WINDOW_TOKENS": "250000"}
+        self.assertEqual(NUDGE.window_size(fable, env, self.settings), 250_000)
+        # Names as other providers and gateways give them: what is set counts for them too, and else the smaller default.
+        for name in ("us.anthropic.claude-opus-5-6-v1:0", "unknown-model", None):
+            with self.subTest(name=name):
+                self.assertEqual(NUDGE.window_size(name, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "600k"}, self.settings), 600_000)
+                self.assertEqual(NUDGE.window_size(name, {}, self.settings), 200_000)
+        self.settings.write_text(json.dumps({"autoCompactWindow": 700_000, "modelSettings": {
+            "us.anthropic.claude-opus-5-6-v1:0": {"autoCompactWindow": 900_000}}}), encoding="utf-8")
+        self.assertEqual(NUDGE.window_size("us.anthropic.claude-opus-5-6-v1:0", {}, self.settings), 900_000)
+        self.assertEqual(NUDGE.window_size("unknown-model", {}, self.settings), 700_000)
+        self.assertEqual(NUDGE.window_size(None, {}, self.settings), 700_000)
+        self.env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "600k"
+        self.write([request(used=360_000, model=fable)])
+        self.assertIn("360000/600000", self.text(self.invoke()))
+
     def test_invalid_window_override_is_quiet(self):
-        self.write([request(used=900_000)])
+        self.write([request(used=360_000)])
         for value in ("0", "-1", "1.5", "abc", "1000000001", " "):
             with self.subTest(value=value):
                 env = dict(self.env, CONTEXT_NUDGE_WINDOW_TOKENS=value)
@@ -165,56 +251,56 @@ class ContextNudgeTests(unittest.TestCase):
         self.assertIn("50%", self.text(self.invoke()))
 
     def test_hook_agent_identifier_and_sidechain_are_ignored(self):
-        self.write([request(used=900_000)])
+        self.write([request(used=360_000)])
         for event in (dict(self.event, agent_id="child"), dict(self.event, agent_id=None),
                       dict(self.event, isSidechain=True)):
             self.assertEqual(self.invoke(event), "")
 
     def test_missing_transcript_session_identity_is_not_assumed(self):
-        row = request(used=900_000)
+        row = request(used=360_000)
         del row["sessionId"]
         self.write([row])
         self.assertEqual(self.invoke(), "")
 
     def test_compaction_boundary_invalidates_old_usage_until_a_new_request(self):
         boundary = {"type": "system", "subtype": "compact_boundary", "sessionId": self.sid}
-        self.write([request(used=900_000), boundary])
+        self.write([request(used=360_000), boundary])
         self.assertEqual(self.invoke(), "")
-        self.write([request(used=900_000), boundary, request(used=200_000)])
+        self.write([request(used=360_000), boundary, request(used=80_000)])
         self.assertEqual(self.invoke(), "")
 
     def test_foreign_compaction_does_not_clear_main_usage(self):
-        self.write([request(used=600_000),
+        self.write([request(used=240_000),
                     {"type": "system", "subtype": "compact_boundary", "sessionId": "foreign"}])
         self.assertIn("60%", self.text(self.invoke()))
 
     def test_latest_request_replaces_previous_usage_without_summing_requests(self):
-        self.write([request(used=900_000), request(used=100_000)])
+        self.write([request(used=360_000), request(used=100_000)])
         self.assertEqual(self.invoke(), "")
 
     def test_invalid_latest_main_usage_does_not_reuse_stale_high_usage(self):
-        row = request(used=900_000)
+        row = request(used=360_000)
         row["message"]["usage"]["input_tokens"] = "invalid"
-        self.write([request(used=900_000), row])
+        self.write([request(used=360_000), row])
         self.assertEqual(self.invoke(), "")
 
     def test_bad_token_fields_are_not_numbers_or_zero_defaults(self):
         for field in NUDGE.TOKEN_FIELDS:
             for value in (-1, True, 1.5, "500000", None, 1_000_000_001):
                 with self.subTest(field=field, value=value):
-                    row = request(used=900_000)
+                    row = request(used=360_000)
                     row["message"]["usage"][field] = value
                     self.write([row])
                     self.assertEqual(self.invoke(), "")
 
     def test_missing_input_usage_is_not_inferred_from_cache(self):
         row = request()
-        row["message"]["usage"] = {"cache_read_input_tokens": 900_000}
+        row["message"]["usage"] = {"cache_read_input_tokens": 360_000}
         self.write([row])
         self.assertEqual(self.invoke(), "")
 
     def test_broken_lines_and_partial_last_write_do_not_hide_a_complete_request(self):
-        line = json.dumps(request(used=600_000)).encode()
+        line = json.dumps(request(used=240_000)).encode()
         self.transcript.write_bytes(b"not json\n" + line + b'\n{"partial":')
         self.assertIn("60%", self.text(self.invoke()))
 
@@ -227,21 +313,21 @@ class ContextNudgeTests(unittest.TestCase):
         self.assertEqual(self.invoke(), "")
 
     def test_large_transcript_only_reads_tail_and_ignores_old_usage(self):
-        first = (json.dumps(request(used=900_000)) + "\n").encode()
+        first = (json.dumps(request(used=360_000)) + "\n").encode()
         self.transcript.write_bytes(first + b"x" * (NUDGE.TAIL_LIMIT + 8) + b"\n")
         self.assertEqual(self.invoke(), "")
         with self.transcript.open("ab") as handle:
-            handle.write((json.dumps(request(used=600_000)) + "\n").encode())
+            handle.write((json.dumps(request(used=240_000)) + "\n").encode())
         self.assertIn("60%", self.text(self.invoke()))
 
     def test_oversized_json_record_is_skipped(self):
-        row = request(used=900_000)
+        row = request(used=360_000)
         row["message"]["content"] = "x" * NUDGE.LINE_LIMIT
         self.write([row])
         self.assertEqual(self.invoke(), "")
 
     def test_input_bounds_and_malformed_event_are_quiet(self):
-        self.write([request(used=900_000)])
+        self.write([request(used=360_000)])
         oversized_valid = json.dumps(dict(self.event, padding="x" * 70_000))
         for raw in ("", "{", "[]", '{"x":NaN}', '{"session_id":"a","session_id":"b"}',
                     " " * (NUDGE.EVENT_LIMIT + 1), oversized_valid):
@@ -249,13 +335,13 @@ class ContextNudgeTests(unittest.TestCase):
                 self.assertEqual(self.invoke(raw=raw), "")
 
     def test_invalid_session_ids_and_unsupported_event_are_quiet(self):
-        self.write([request(used=900_000)])
+        self.write([request(used=360_000)])
         for value in ("../escape", "", "x" * 129, None, False):
             self.assertEqual(self.invoke(dict(self.event, session_id=value)), "")
         self.assertEqual(self.invoke(dict(self.event, hook_event_name="Stop")), "")
 
     def test_transcript_wrong_name_relative_missing_symlink_directory_and_fifo(self):
-        self.write([request(used=900_000)])
+        self.write([request(used=360_000)])
         wrong = self.root / "wrong.jsonl"
         wrong.write_bytes(self.transcript.read_bytes())
         link = self.root / "links"
@@ -272,22 +358,22 @@ class ContextNudgeTests(unittest.TestCase):
                 self.assertEqual(self.invoke(dict(self.event, transcript_path=str(path))), "")
 
     def test_corrupt_or_oversized_state_is_preserved_and_quiet(self):
-        self.write([request(used=600_000)])
+        self.write([request(used=240_000)])
         self.assertTrue(self.invoke())
         state = next(self.state.glob("*.json"))
         valid = state.read_bytes()
-        self.write([request(used=900_000)])
+        self.write([request(used=360_000)])
         for data in (b"{bad", b"x" * (NUDGE.STATE_LIMIT + 1), valid + b" " * NUDGE.STATE_LIMIT):
             state.write_bytes(data)
             self.assertEqual(self.invoke(), "")
             self.assertEqual(state.read_bytes(), data)
 
     def test_foreign_or_invalid_state_is_quiet(self):
-        self.write([request(used=600_000)])
+        self.write([request(used=240_000)])
         self.assertTrue(self.invoke())
         state = next(self.state.glob("*.json"))
         valid = json.loads(state.read_text())
-        self.write([request(used=900_000)])
+        self.write([request(used=360_000)])
         for change in ({"session_id": "foreign"}, {"version": True}, {"band": True}, {"band": 65}):
             value = dict(valid, **change)
             state.write_text(json.dumps(value), encoding="utf-8")
@@ -295,7 +381,7 @@ class ContextNudgeTests(unittest.TestCase):
             self.assertEqual(json.loads(state.read_text()), value)
 
     def test_state_directory_symlink_does_not_write_to_its_target(self):
-        self.write([request(used=600_000)])
+        self.write([request(used=240_000)])
         outside = self.root / "outside"
         outside.mkdir()
         self.state.symlink_to(outside, target_is_directory=True)
@@ -303,7 +389,7 @@ class ContextNudgeTests(unittest.TestCase):
         self.assertEqual(list(outside.iterdir()), [])
 
     def test_symlink_or_hardlinked_state_does_not_change_victim(self):
-        self.write([request(used=600_000)])
+        self.write([request(used=240_000)])
         self.state.mkdir()
         victim = self.root / "victim"
         victim.write_text("retain", encoding="utf-8")
@@ -318,7 +404,7 @@ class ContextNudgeTests(unittest.TestCase):
         self.assertEqual(victim.read_text(), "retain")
 
     def test_lock_contention_is_quiet_and_nonblocking(self):
-        self.write([request(used=600_000)])
+        self.write([request(used=240_000)])
         self.state.mkdir()
         name = hashlib.sha256(self.sid.encode()).hexdigest() + ".lock"
         with (self.state / name).open("a+b") as lock:
@@ -326,7 +412,7 @@ class ContextNudgeTests(unittest.TestCase):
             self.assertEqual(self.invoke(), "")
 
     def test_concurrent_hooks_emit_one_reminder_and_leave_valid_state(self):
-        self.write([request(used=600_000)])
+        self.write([request(used=240_000)])
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             outputs = list(pool.map(lambda _: self.invoke(), range(12)))
         self.assertEqual(sum(bool(output) for output in outputs), 1)
@@ -337,11 +423,11 @@ class ContextNudgeTests(unittest.TestCase):
         self.assertEqual(list(self.state.glob("*.tmp")), [])
 
     def test_atomic_replace_failure_is_quiet_and_preserves_previous_state(self):
-        self.write([request(used=500_000)])
+        self.write([request(used=200_000)])
         self.assertTrue(self.invoke())
         state = next(self.state.glob("*.json"))
         before = state.read_bytes()
-        self.write([request(used=600_000)])
+        self.write([request(used=240_000)])
         stdin = io.TextIOWrapper(io.BytesIO(json.dumps(self.event).encode()))
         stdout = io.StringIO()
         with stdin, mock.patch.dict(os.environ, self.env), mock.patch.object(sys, "stdin", stdin), \
@@ -355,7 +441,7 @@ class ContextNudgeTests(unittest.TestCase):
         self.assertTrue(self.invoke())
 
     def test_closed_stdout_is_quiet_and_returns_zero(self):
-        self.write([request(used=600_000)])
+        self.write([request(used=240_000)])
         read_fd, write_fd = os.pipe()
         os.close(read_fd)
         with os.fdopen(write_fd, "wb") as sink:

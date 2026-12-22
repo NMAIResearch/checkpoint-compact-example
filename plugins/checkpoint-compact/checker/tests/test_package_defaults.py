@@ -13,7 +13,8 @@ HERE = Path(__file__).resolve().parent.parent
 CHECKER = HERE / "checkpoint.py"
 NUDGE = HERE / "context_nudge.py"
 SID = "11111111-2222-4333-8444-555555555555"
-SETTINGS = ("CHECKPOINT_COMPACT_ROOT", "CONTEXT_NUDGE_WINDOW_TOKENS", "CONTEXT_NUDGE_STATE_DIR")
+SETTINGS = ("CHECKPOINT_COMPACT_ROOT", "CONTEXT_NUDGE_WINDOW_TOKENS", "CONTEXT_NUDGE_STATE_DIR", "CONTEXT_NUDGE_SETTINGS_PATH",
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW")
 
 
 class Home(unittest.TestCase):
@@ -111,19 +112,32 @@ class ReminderSettings(Home):
         return folder / (hashlib.sha256(SID.encode()).hexdigest() + ".json")
 
     def test_the_default_state_folder_is_in_the_home_folders_local_state(self):
-        self.assertIn("Recorded context 60%", self.remind(600_000))
+        self.assertIn("Recorded context 60%", self.remind(240_000))
         self.assertTrue(self.state_file(self.home / ".local" / "state" / "context-nudge").is_file())
 
     def test_the_state_setting_names_the_state_folder(self):
         state = self.tmp / "state"
-        self.assertIn("Recorded context 60%", self.remind(600_000, env=dict(self.env, CONTEXT_NUDGE_STATE_DIR=str(state))))
+        self.assertIn("Recorded context 60%", self.remind(240_000, env=dict(self.env, CONTEXT_NUDGE_STATE_DIR=str(state))))
         self.assertTrue(self.state_file(state).is_file())
         self.assertEqual(list(self.home.iterdir()), [])
 
     def test_the_window_setting_names_the_window(self):
         env = dict(self.env, CONTEXT_NUDGE_STATE_DIR=str(self.tmp / "state"))
-        self.assertEqual(self.remind(600_000, env=dict(env, CONTEXT_NUDGE_WINDOW_TOKENS="2000000")), "")
+        self.assertEqual(self.remind(240_000, env=dict(env, CONTEXT_NUDGE_WINDOW_TOKENS="2000000")), "")
+        self.assertIn("240000/400000", self.remind(240_000, env=env))
+
+    def test_the_window_saved_in_the_home_folders_claude_settings_is_counted(self):
+        env = dict(self.env, CONTEXT_NUDGE_STATE_DIR=str(self.tmp / "state"))
+        (self.home / ".claude").mkdir()
+        saved = {"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 1_000_000}}}
+        (self.home / ".claude" / "settings.json").write_text(json.dumps(saved), encoding="utf-8")
+        self.assertEqual(self.remind(240_000, env=env), "")
         self.assertIn("600000/1000000", self.remind(600_000, env=env))
+        other = self.tmp / "other.json"
+        other.write_text(json.dumps({"autoCompactWindow": 700_000}), encoding="utf-8")
+        self.assertIn("600000/700000", self.remind(600_000, env=dict(env, CONTEXT_NUDGE_SETTINGS_PATH=str(other))))
+        (self.home / "mine.json").write_text(json.dumps({"autoCompactWindow": 800_000}), encoding="utf-8")
+        self.assertIn("760000/800000", self.remind(760_000, env=dict(env, CONTEXT_NUDGE_SETTINGS_PATH="~/mine.json")))
 
 
 if __name__ == "__main__":

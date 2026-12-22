@@ -13,6 +13,9 @@ const TOOL = 'checkpoint_compact'
 // CHECKPOINT_COMPACT_CHECKER: the checker's absolute path, by default checker/checkpoint.py in this plugin's own folder.
 // CHECKPOINT_COMPACT_ROOT: the records folder resume files must sit in, passed to the checker as --root; by default the
 // checker's own (the same variable, or ~/.local/state/checkpoint-compact).
+// One more is read when a session starts. CHECKPOINT_COMPACT_QUIET_PROMPT: with the value 1, the row of the queued prompt
+// is drawn as one dim line naming the resume file, unless the row is expanded. Off by default. The model is given the
+// prompt unchanged either way.
 // Claude Code's loader wants each variable's name written out where $.env.get reads it.
 const PYTHON = 'python3'
 const CHECKER_IN_PLUGIN = 'checker/checkpoint.py'
@@ -54,6 +57,8 @@ let ends = 0
 // A queued resume is needed until another main-loop turn can read its stored note.
 let starts = 0
 const queuedResumes = new Set()
+// Whether the prompt's row is drawn as one line, as read at the session's start.
+let quiet = false
 
 function message(error) {
   try {
@@ -121,6 +126,17 @@ function resumePrompt(request) {
     'out of date: carry on with your work.'
 }
 
+// The one dim line the prompt's row can be drawn as, or '' for any text that is not exactly a prompt resumePrompt()
+// makes: the path and the digest are read back from the text, and the text must then be the prompt they make, so a path
+// with spaces is read whole and nothing else is shortened.
+const PROMPT_HEAD = /^Compaction done at your checkpoint (\/.+?) \(SHA-256 ([0-9a-f]{64})\)\. /
+
+function resumeLine(text) {
+  const read = typeof text === 'string' ? PROMPT_HEAD.exec(text) : null
+  if (!read || resumePrompt({ resume: read[1], sha256: read[2] }) !== text) return ''
+  return PLUGIN + ': resumed from ' + read[1].slice(read[1].lastIndexOf('/') + 1)
+}
+
 // The note added when an accepted request has to wait for the end of a turn that holds the session. It is stored before
 // the request is put back to wait, so nothing compacts that request while the note is on its way; a newer request or the
 // session's end can still overtake it, so it says when it is out of date.
@@ -131,9 +147,10 @@ function waitNote(request) {
     'since, this note is out of date: carry on with your work.'
 }
 
+// A transcript line. Claude Code puts the plugin's name before it, so the text does not repeat it.
 function note($, text) {
   try {
-    const written = $.ui.log(PLUGIN + ': ' + text)
+    const written = $.ui.log(text)
     if (written && typeof written.then === 'function') written.then(undefined, () => {})
   } catch (_error) {
     // A transcript line that cannot be written changes nothing about the compaction.
@@ -317,6 +334,7 @@ async function drive($, request) {
 export function register(on) {
   on('session.start', async ($, e, next) => {
     await $.tool.register({ name: TOOL, description: DESCRIPTION, inputSchema: SCHEMA, isDeferred: false })
+    quiet = usable(await $.env.get('CHECKPOINT_COMPACT_QUIET_PROMPT')) === '1'
     return next(e)
   })
 
@@ -346,6 +364,18 @@ export function register(on) {
       return { drop: 'The checkpoint note was available to another turn; the queued resume prompt is out of date.' }
     }
     return next(e)
+  })
+
+  // The prompt's row, where the setting asks for it: this plugin's own resume prompt, while the row is not expanded, is
+  // drawn as one dim line. An expanded row (ctrl+o, --verbose, a surface with no ctrl+o) and every other row are drawn as
+  // Claude Code draws them.
+  on('ui.render', { component: 'UserMessage' }, ($, e, next) => {
+    const row = e.props
+    if (!quiet || !row || row.isExpanded || !row.origin || row.origin.kind !== 'plugin' || row.origin.name !== PLUGIN) return next(e)
+    const line = resumeLine(row.text)
+    if (!line) return next(e)
+    const { Text } = $.ui.resolve(e)
+    return Text({ dimColor: true, children: line })
   })
 
   // The filter is the tool's full name (mcp__, the plugin's name, two underscores, the tool's name), written out so that
