@@ -16,13 +16,16 @@ The plugin does not switch off or delay Claude Code's own automatic compaction. 
 Code's compaction threshold before the session has called the tool, Claude Code compacts it in the usual way, with no
 resume file. A session therefore compacts at a moment it chose only when it reaches its checkpoint first, and that
 depends on how it is told to checkpoint and on Claude Code's compaction settings. By [Claude Code's
-documentation](https://code.claude.com/docs/en/model-config#default-auto-compact-thresholds), as read on 22 December
+documentation](https://code.claude.com/docs/en/model-config#default-auto-compact-thresholds), as read on 23 December
 2026, current models with a native window of 1M tokens compact near 400,000 tokens by default, and others at their context
 limit; `/autocompact` shows and sets a session's window. In the paired test below, the plugin's runs had the window raised
 to 700,000 tokens with `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, so that automatic compaction would not come first.
 
+Claude Code also compacts a long conversation you leave idle, by default from 200,000 tokens. To keep that from coming
+before your checkpoint, set `"idleCompaction": false` in your Claude Code settings.
+
 It is shared as a worked example of one workstation's practice, not as a general product. Read the code and adapt it
-to your own workflow before relying on it.
+to your own workflow before relying on it. To set it up, go to [Requirements](#requirements) and [Install](#install).
 
 ## Why this workstation uses it
 
@@ -65,12 +68,13 @@ not tested. The test does not show that the plugin keeps more of a session than 
 
 ## Requirements
 
-- Claude Code with plugin hooks modules. The plugin's tests and Claude Code's validation passed on Claude Code 2.1.356;
-  its install was last tried on 2.1.325. Other versions have not been tested here, and no live session has run this
-  package.
+- Claude Code 2.1.299 or later in the terminal, by its documentation, which calls this kind of plugin a mod: from that
+  version on a subagent's turn says that it is one, and the plugin relies on it. The tests, the validation and the
+  install passed on 2.1.356; the install was also tried on 2.1.325. Other versions have not been tested here, and no live
+  session has run this package.
 - Linux. The checker reads where an open file is from `/proc/self/fd`, and the reminder locks its state with `fcntl`.
-- Python 3, standard library only, for the checker and the reminder. Their tests were run with Python 3.14 and 3.15;
-  older versions have not been tested.
+- Python 3, standard library only, for the checker and the reminder. Their tests passed with 3.11, 3.14 and 3.15;
+  other versions have not been tested.
 
 ## Install
 
@@ -80,19 +84,47 @@ release ZIP unzips to:
 ```sh
 claude plugin marketplace add /path/to/checkpoint-compact-example
 claude plugin install checkpoint-compact@checkpoint-compact-example
-```
-
-These are Claude Code's own plugin commands; this package's install was tried once here, from its release ZIP in a fresh
-profile, by a Claude session that did not build it. Claude Code reads the plugin from that folder afterwards, so keep
-it. Create the records folder before the first checkpoint, private to you, since the checker refuses while it does not
-exist:
-
-```sh
 mkdir -p ~/.local/state/checkpoint-compact && chmod 700 ~/.local/state/checkpoint-compact
 ```
 
-Then tell your sessions how to checkpoint, for example in your `CLAUDE.md`: when to call the tool, where to write the
-resume file and what it must hold. The file's rules are under "Resume files" below.
+Claude Code reads the plugin from your clone afterwards, so keep it. The last line makes the records folder, private to
+you; the checker refuses while it does not exist.
+
+Start a new session, or run `/reload-plugins` in an open one. Then type `/plugin`: the dim line under the tabs should
+name `checkpoint-compact`. (`claude plugin details` shows no hooks for this kind of plugin.) If the name is missing, look
+for `disableAllHooks` in your settings or a rule of your organisation.
+
+The records folder lies outside your project, so Claude Code asks before a session writes or reads there. To let a
+checkpoint go through without that question, add these two rules to `~/.claude/settings.json`. No live session has tried
+them here.
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "Edit(~/.local/state/checkpoint-compact/**)",
+      "Read(~/.local/state/checkpoint-compact/**)"
+    ]
+  }
+}
+```
+
+Then tell your sessions how to checkpoint. Paste this into your `CLAUDE.md`:
+
+```text
+Checkpoints. In the main conversation only, when a step of long work is finished and nothing is running:
+1. Write a new file ~/.local/state/checkpoint-compact/PROJECT/RESUME_DATE-TIME.md. Its first line is "Session: " and
+   the value of $CLAUDE_CODE_SESSION_ID. Then the task, what is done, what is open, the next step and the files that
+   matter.
+2. Run sha256sum on it.
+3. Call checkpoint_compact with the file's absolute path (no ~), that sum and one line on why this is a clean point.
+   Then end your turn.
+If the call is refused, mend what the refusal names, take the sum again and call again; if it names another session id,
+use that one. Do not change the file after an accepted call.
+```
+
+If you set `CHECKPOINT_COMPACT_ROOT`, change the folder in the text and in both rules. A rule for an absolute path starts
+with two slashes, as in `Edit(//srv/records/**)`.
 
 ## How it works
 
@@ -101,13 +133,15 @@ resume file and what it must hold. The file's rules are under "Resume files" bel
    does not hold.
 2. The session writes its resume file and calls the tool. The plugin runs its checker, `checker/checkpoint.py check` in
    the plugin's folder, as a local process from an argument list, with no shell. A refused call says why and changes
-   nothing; the session can fix the file and call again.
+   nothing; the session can fix the file and call again. A subagent's call is refused.
 3. An accepted call waits for the end of the session's turn. The checker then runs again, and a file changed since the
    call is not compacted on. While another turn of the main loop is under way, whether before that check or after it,
    the request waits for the next turn end, four times at most in all. A subagent's turn end does nothing. A call
    accepted after an earlier one replaces it; when two calls are checked at the same time, the first to be accepted
-   stands and the other is refused. The session's end drops the request, but a compaction already asked of Claude Code
-   is not called back.
+   stands and the other is refused. The session's end drops the request, and so does stopping the turn it waits for, but
+   a compaction already asked of Claude Code is not called back. When an accepted request is dropped and the session
+   goes on, a note with the reason is added to the conversation. It is read at the next turn; an idle session is not
+   woken.
 4. The plugin asks Claude Code to compact the conversation, with instructions that the summary begin with a line
    naming the resume file and its SHA-256, and keep what the session asked to keep.
 5. After the compaction, the plugin adds a note naming the resume file to the conversation and queues a prompt asking
@@ -124,9 +158,9 @@ times, its digest and its text. It refuses a file that changes while it is read,
 - Put each one in a folder one level inside the records folder, with a name that starts `RESUME_` and ends `.md`, for
   example `~/.local/state/checkpoint-compact/project-a/RESUME_first-checkpoint.md`. The checker accepts any Markdown
   file inside the records folder; the optional pointer below looks one level down, at names of that form only.
-- Write the session's own id as a whole token in the first 10 lines, before any other session id. In the Claude Code
-  version tested here, commands a session runs with its Bash tool see that id in `CLAUDE_CODE_SESSION_ID`. A file
-  without it is refused, and the reason names the id the checker expected.
+- Write the session's own id as a whole token in the first 10 lines, before any other session id. Commands a session
+  runs with its Bash tool see that id in `CLAUDE_CODE_SESSION_ID`; by the documentation it may hold another one after
+  `--continue`. A file without the right id is refused, and the reason names the id the checker expected.
 - Write a new file for each checkpoint. A verdict holds for the bytes that were checked, and a file changed afterwards
   needs a new check. The session should take the SHA-256 from `sha256sum`, not type it from memory.
 - Resume files can hold private details of your work. Keep the records folder to yourself: owned by you, with mode
@@ -144,8 +178,8 @@ Each setting is an environment variable. Set them in the environment Claude Code
 | `CHECKPOINT_COMPACT_CHECKER` | `checker/checkpoint.py` in the plugin's own folder | The checker the plugin runs, as an absolute path. |
 | `CHECKPOINT_COMPACT_QUIET_PROMPT` | unset | With the value `1`, the long prompt queued after a compaction is shown as one dim line naming the resume file, unless the row is expanded. The model is given the same prompt either way. Read when a session starts. |
 | `CONTEXT_NUDGE_WINDOW_TOKENS` | Claude Code's own window, as "Optional hooks" below says | The window the reminder measures against, a whole number up to 1,000,000,000. |
-| `CONTEXT_NUDGE_SETTINGS_PATH` | `~/.claude/settings.json` | The Claude Code settings file the reminder reads the window from. |
-| `CONTEXT_NUDGE_STATE_DIR` | `~/.local/state/context-nudge` | Where the reminder keeps one small state file per session. It must be owned by the user who runs the reminder, and no one else may write to it. |
+| `CONTEXT_NUDGE_SETTINGS_PATH` | `settings.json` in the folder `CLAUDE_CONFIG_DIR` names, else in `~/.claude` | The Claude Code settings file the reminder reads the window from. |
+| `CONTEXT_NUDGE_STATE_DIR` | `~/.local/state/context-nudge` | Where the reminder keeps one small state file per session. It must be owned by the user who runs the reminder, and no one else may write to it. No part of the path may be a symlink, or the reminder stays silent; give the real path. |
 
 The plugin and the checker treat an empty value as unset. The reminder treats a value of `CONTEXT_NUDGE_WINDOW_TOKENS` or
 `CONTEXT_NUDGE_STATE_DIR` that it cannot use, an empty one included, as an error, and then stays silent. An empty
@@ -181,14 +215,20 @@ Two scripts in `plugins/checkpoint-compact/checker/` can run as ordinary Claude 
   symlink is opened through it. It always exits 0.
 - **The reminder** reads the latest request's input tokens from the session's own transcript, after the last
   compaction, and adds one line suggesting a checkpoint at 50 and 60 per cent of the window and at every 5 points from
-  80, once for each band. It makes no model, checkpoint or network call. The window is the first of these that is there:
+  80, once for each band, and afresh after a compaction. It makes no model, checkpoint or network call. The window is the
+  first of these that is there:
   1. `CONTEXT_NUDGE_WINDOW_TOKENS`;
   2. `CLAUDE_CODE_AUTO_COMPACT_WINDOW`;
   3. the window in your Claude Code user settings, which `/autocompact` writes, for the model or for all models;
-  4. Claude Code's documented default: 400,000 tokens for a model with a native 1M window, 200,000 for any other name.
+  4. Claude Code's documented default: 400,000 tokens for a model with a native 1M window, 200,000 for one without.
 
-  An older model run with extended context, and a model named in another way, as some providers and gateways do, fall under
-  the 200,000 of step 4. They are reminded early, unless one of the first three is set.
+  An older model run with extended context, and a name the script does not know, as some providers and gateways use,
+  count as 200,000 in step 4. For such a name that is this script's careful figure: Claude Code assumes 1M for a name it
+  cannot match, since 2.1.323. If the reminder comes too early, set `CONTEXT_NUDGE_WINDOW_TOKENS`.
+
+  Claude Code caps a set window at what the model holds. The reminder does so only with
+  `CLAUDE_CODE_DISABLE_1M_CONTEXT=1`, where steps 2 to 4 count at most 200,000. So set no larger window for an older
+  model, or the reminder stays silent until Claude Code has compacted.
 
   Claude Code compacts a little before its window is full, by its documentation at about 367,000 tokens of 400,000. The
   reminder cannot see a window set with `--autocompact`, in project or managed settings, or by
@@ -253,8 +293,16 @@ prompt line and the shorter transcript lines, was made by Claude Opus 5.6 in Cla
 changes without running them, called them fit after changes and named four points. They are mended here, and the mends
 were not read again.
 
-Reviewed across its versions by OpenAI's GPT-6 Astra and GPT-6.1 Sol, whose lab also wrote the reminder's first version,
-and by Google's Gemini 4 Argon. Still open: what "What it does not do" lists, two narrow test gaps and one error
+Version 0.4.0, of 23 December 2026, was made by Claude Opus 5.6 in Claude Code. No other lab's model has read its
+changes:
+
+- A subagent's call of the tool is refused.
+- A checkpoint dropped after it was accepted is told to the session, with the reason, and stopping the turn drops it.
+- The reminder starts afresh after each compaction. It reads the settings in `CLAUDE_CONFIG_DIR` and counts at most
+  200,000 tokens with `CLAUDE_CODE_DISABLE_1M_CONTEXT=1`.
+
+Earlier versions were reviewed by OpenAI's GPT-6 Astra and GPT-6.1 Sol, whose lab also wrote the reminder's first
+version, and by Google's Gemini 4 Argon. Still open: what "What it does not do" lists, two narrow test gaps and one error
 message's wording; the last three wording mends were not read again. No general claim about agent quality or security is
 made.
 
