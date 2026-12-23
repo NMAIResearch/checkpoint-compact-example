@@ -38,8 +38,8 @@ class ContextNudgeTests(unittest.TestCase):
         self.transcript = self.root / (self.sid + ".jsonl")
         self.state = self.root / "state"
         self.env = dict(os.environ)
-        self.env.pop("CONTEXT_NUDGE_WINDOW_TOKENS", None)
-        self.env.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
+        for name in ("CONTEXT_NUDGE_WINDOW_TOKENS", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_DISABLE_1M_CONTEXT"):
+            self.env.pop(name, None)
         self.settings = self.root / "settings.json"
         self.env["CONTEXT_NUDGE_SETTINGS_PATH"] = str(self.settings)
         self.env["CONTEXT_NUDGE_STATE_DIR"] = str(self.state)
@@ -114,6 +114,41 @@ class ContextNudgeTests(unittest.TestCase):
                                (299, False), (800, True)):
             self.write([request(used=used)])
             self.assertEqual(bool(self.invoke()), emitted)
+
+    def boundary(self, name):
+        return {"type": "system", "subtype": "compact_boundary", "sessionId": self.sid, "uuid": name}
+
+    def test_every_band_is_reminded_again_after_each_compaction(self):
+        self.scaled()
+        rows = [request(used=850)]
+        self.write(rows)
+        self.assertTrue(self.invoke())
+        for name in ("first", "second"):
+            rows.append(self.boundary(name))
+            for used, emitted in ((320, False), (510, True), (520, False), (610, True), (820, True), (830, False)):
+                rows.append(request(used=used))
+                self.write(rows)
+                with self.subTest(compaction=name, used=used):
+                    self.assertEqual(bool(self.invoke()), emitted)
+
+    def test_a_compaction_counts_after_its_row_has_left_the_part_that_is_read(self):
+        self.scaled()
+        self.write([request(used=850)])
+        self.assertTrue(self.invoke())
+        self.write([request(used=850), self.boundary("first"), request(used=320)])
+        self.assertEqual(self.invoke(), "")
+        self.write([request(used=510)])
+        self.assertIn("51%", self.text(self.invoke()))
+
+    def test_a_state_file_written_by_0_3_0_is_still_read(self):
+        self.scaled()
+        self.state.mkdir()
+        name = hashlib.sha256(self.sid.encode()).hexdigest() + ".json"
+        (self.state / name).write_text('{"band": 60, "session_id": "session-a", "version": 1}\n', encoding="utf-8")
+        self.write([request(used=610)])
+        self.assertEqual(self.invoke(), "")
+        self.write([request(used=820)])
+        self.assertIn("82%", self.text(self.invoke()))
 
     def test_both_hook_events_share_one_session_state(self):
         self.scaled()
@@ -236,6 +271,19 @@ class ContextNudgeTests(unittest.TestCase):
         self.env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "600k"
         self.write([request(used=360_000, model=fable)])
         self.assertIn("360000/600000", self.text(self.invoke()))
+
+    def test_with_the_1m_window_switched_off_no_claude_code_window_counts_above_200k(self):
+        opus, off = "claude-opus-5-6", {"CLAUDE_CODE_DISABLE_1M_CONTEXT": "1"}
+        self.assertEqual(NUDGE.window_size(opus, off, self.settings), 200_000)
+        for value, window in (("700000", 200_000), ("150000", 150_000)):
+            with self.subTest(value=value):
+                self.assertEqual(NUDGE.window_size(opus, dict(off, CLAUDE_CODE_AUTO_COMPACT_WINDOW=value), self.settings), window)
+        self.settings.write_text(json.dumps({"autoCompactWindow": 700_000}), encoding="utf-8")
+        self.assertEqual(NUDGE.window_size(opus, off, self.settings), 200_000)
+        self.assertEqual(NUDGE.window_size(opus, dict(off, CONTEXT_NUDGE_WINDOW_TOKENS="700000"), self.settings), 700_000)
+        self.assertEqual(NUDGE.window_size(opus, {"CLAUDE_CODE_DISABLE_1M_CONTEXT": ""}, self.settings), 700_000)
+        self.write([request(used=160_000, model=opus)])
+        self.assertIn("160000/200000", self.text(self.invoke(env=dict(self.env, **off))))
 
     def test_invalid_window_override_is_quiet(self):
         self.write([request(used=360_000)])
@@ -374,7 +422,7 @@ class ContextNudgeTests(unittest.TestCase):
         state = next(self.state.glob("*.json"))
         valid = json.loads(state.read_text())
         self.write([request(used=360_000)])
-        for change in ({"session_id": "foreign"}, {"version": True}, {"band": True}, {"band": 65}):
+        for change in ({"session_id": "foreign"}, {"version": True}, {"band": True}, {"band": 65}, {"compaction": 7}, {"other": ""}):
             value = dict(valid, **change)
             state.write_text(json.dumps(value), encoding="utf-8")
             self.assertEqual(self.invoke(), "")

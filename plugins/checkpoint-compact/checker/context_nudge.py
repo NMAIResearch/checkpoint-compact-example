@@ -7,9 +7,14 @@ eligible request after any compaction boundary, not cumulative billing usage.
 The window is Claude Code's auto-compact window, where the hook can see one: the
 variable CLAUDE_CODE_AUTO_COMPACT_WINDOW, then the user settings file, which
 /autocompact writes. Otherwise it is Claude Code's documented default for the
-model: 400,000 tokens with a native 1M window, 200,000 for any other name.
+model: 400,000 tokens with a native 1M window, 200,000 without. Any other name
+counts as 200,000, this script's careful figure: since 2.1.323 Claude Code
+assumes 1M there. With CLAUDE_CODE_DISABLE_1M_CONTEXT=1 none of these counts
+above 200,000. Claude Code also caps a set window at what the model holds; this
+script does not, so set no larger window for an older model.
 
-State contains only a session identifier and the highest reminded band. It is
+State contains only a session identifier, the highest reminded band and a digest
+of the last compaction's row, after which the bands start afresh. It is
 locked without waiting and atomically replaced. Errors produce no reminder.
 CONTEXT_NUDGE_WINDOW_TOKENS overrides the window; CONTEXT_NUDGE_STATE_DIR
 overrides the state directory, ~/.local/state/context-nudge by default;
@@ -36,7 +41,7 @@ LINE_LIMIT = 1024 * 1024
 STATE_LIMIT = 4096
 TOKEN_LIMIT = 1_000_000_000
 SETTINGS_LIMIT = 1024 * 1024
-# Claude Code's documentation, "Default auto-compact thresholds", as read on 22 December 2026
+# Claude Code's documentation, "Default auto-compact thresholds", as read on 23 December 2026
 # (https://code.claude.com/docs/en/model-config#default-auto-compact-thresholds): these models have a native 1M window
 # and compact near 400,000 tokens by default; the others have a window of 200,000.
 DEFAULT_1M_MODELS, DEFAULT_OTHERS = 400_000, 200_000
@@ -96,8 +101,10 @@ def read_tail(path, session_id):
 
 
 def latest_usage(data, session_id):
-    """Ignore side chains, foreign sessions and usage before compaction."""
-    latest = None
+    """(tokens, model, digest of the last compaction's row or None), or None when there is no usage to count.
+
+    Ignore side chains, foreign sessions and usage before compaction."""
+    latest = compaction = None
     for line in data.splitlines():
         if not line or len(line) > LINE_LIMIT:
             continue
@@ -110,7 +117,7 @@ def latest_usage(data, session_id):
         if row.get("isSidechain", False) is not False or row.get("agentId"):
             continue
         if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
-            latest = None
+            latest, compaction = None, hashlib.sha256(line).hexdigest()
             continue
         if row.get("type") != "assistant":
             continue
@@ -123,7 +130,7 @@ def latest_usage(data, session_id):
         if any(type(value) is not int or not 0 <= value <= TOKEN_LIMIT for value in values):
             continue
         model = message.get("model")
-        latest = (sum(values), model if isinstance(model, str) else "")
+        latest = (sum(values), model if isinstance(model, str) else "", compaction)
     return latest
 
 
@@ -131,7 +138,8 @@ def settings_path(env):
     override = env.get("CONTEXT_NUDGE_SETTINGS_PATH")
     if isinstance(override, str) and override:
         return Path(override).expanduser()
-    return Path.home() / ".claude" / "settings.json"
+    folder = env.get("CLAUDE_CONFIG_DIR")
+    return (Path(folder).expanduser() if folder else Path.home() / ".claude") / "settings.json"
 
 
 def harness_window(value):
@@ -196,11 +204,12 @@ def window_size(model, env, settings=None):
     # The order is Claude Code's own: the variable, then the settings, whatever the model is called. What is set by
     # --autocompact, or in project or managed settings, cannot be seen from here; such a session sets
     # CONTEXT_NUDGE_WINDOW_TOKENS.
-    harness = harness_window(env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"))
-    if harness is not None:
-        return harness
-    configured = configured_window(model, settings) if settings is not None else None
-    return configured if configured is not None else default_window(model)
+    window = harness_window(env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"))
+    if window is None and settings is not None:
+        window = configured_window(model, settings)
+    if window is None:
+        window = default_window(model)
+    return min(window, DEFAULT_OTHERS) if env.get("CLAUDE_CODE_DISABLE_1M_CONTEXT") == "1" else window
 
 
 def current_band(used, window):
@@ -252,7 +261,8 @@ def _read_state(directory, name, session_id):
     state = _json(data)
     if (
         not isinstance(state, dict)
-        or set(state) != {"version", "session_id", "band"}
+        or set(state) - {"compaction"} != {"version", "session_id", "band"}  # 0.3.0 wrote no "compaction"
+        or not isinstance(state.get("compaction", ""), str)
         or type(state["version"]) is not int
         or state["version"] != 1
         or state["session_id"] != session_id
@@ -296,7 +306,7 @@ def handle(event, env):
     usage = latest_usage(read_tail(transcript, session_id), session_id)
     if usage is None:
         return None
-    used, model = usage
+    used, model, compaction = usage
     window = window_size(model, env, settings_path(env))
     root = env.get("CONTEXT_NUDGE_STATE_DIR")
     if root is None:
@@ -309,6 +319,9 @@ def handle(event, env):
             _regular(os.fstat(lock.fileno()))
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             state = _read_state(directory, key + ".json", session_id)
+            if compaction is not None and compaction != state.get("compaction"):
+                state.update(band=0, compaction=compaction)
+                _write_state(directory, key + ".json", state)
             if used * 100 < 30 * window:
                 if state["band"]:
                     state["band"] = 0
