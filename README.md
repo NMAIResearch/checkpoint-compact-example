@@ -23,8 +23,8 @@ runs had the window raised to 700,000 tokens with `CLAUDE_CODE_AUTO_COMPACT_WIND
 not come first.
 
 Claude Code also compacts a long conversation you leave idle, by default from 200,000 tokens. To keep that from coming
-before your checkpoint, set `"idleCompaction": false` in `~/.claude/settings.json`. That is from its documentation and was
-not tried here.
+before your checkpoint, set `"idleCompaction": false` in `~/.claude/settings.json`, inside its outer `{ }`. That is from its
+documentation and was not tried here.
 
 What the plugin gives is the moment and a checked file, not a better memory. In one small test, sessions compacted by the
 plugin answered 18, 20 and 19 of 20 questions about earlier work, and sessions compacted by Claude Code itself 19, 19 and
@@ -35,11 +35,11 @@ to your own workflow before relying on it. To set it up, go to [Requirements](#r
 
 ## Requirements
 
-- Claude Code in the terminal. The tests, the validation and the install of this version passed on 2.1.357, and on no
-  other. The documentation calls this kind of plugin a mod. It names 2.1.299 as the first version in which a subagent's
-  turn says that it is one, and the plugin relies on that. For the other calls the plugin makes, `session.compact` and
-  `session.append` among them, it gives no lowest version. The package also ran in isolated terminal sessions of 2.1.357,
-  against a scripted stand-in for the API and with no model.
+- Claude Code in the terminal. The tests, the validation and the install of this version passed on 2.1.357; other versions
+  of Claude Code have not been tested with it. The documentation calls this kind of plugin a mod. It names 2.1.299 as the
+  first version in which a subagent's turn says that it is one, and the plugin relies on that. For the other calls the
+  plugin makes, `session.compact` and `session.append` among them, it gives no lowest version. The package also ran in
+  isolated terminal sessions of 2.1.357, against a scripted stand-in for the API and with no model.
 - Linux. The checker reads where an open file is from `/proc/self/fd`, and the reminder locks its state with `fcntl`.
 - Python 3, standard library only, for the checker and the reminder. Their tests passed with 3.11, 3.14 and 3.15;
   other versions have not been tested.
@@ -62,9 +62,15 @@ Start a new session, or run `/reload-plugins` in an open one. Then type `/plugin
 name `checkpoint-compact`. (`claude plugin details` shows no hooks for this kind of plugin.) If the name is missing, look
 for `disableAllHooks` in your settings or a rule of your organisation.
 
-In Manual mode Claude Code asks before a session reads its own id, and before it writes or reads in the records folder,
-which lies outside your project. To let a checkpoint go through there without a question, put these three rules in
-`~/.claude/settings.json`. If the file already has settings, add these to them.
+To make a checkpoint, a session reads its own id, and writes and reads in the records folder, which lies outside your
+project. Terminal sessions start in auto mode by default, where Claude Code's own safety check looks at such steps instead
+of asking you. In Manual mode it asks you. Three rules allow these steps beforehand. By [Claude Code's
+documentation](https://code.claude.com/docs/en/permission-modes), as read on 23 December 2026, such a rule also comes before
+the safety check. Auto mode was not tried here, and neither was a real model that follows the text below.
+
+The rules go into `~/.claude/settings.json`. If the file already has settings, put them inside its outer `{ }`, not in a
+second `{ }` block after it. If it already has a `permissions` part with an `allow` list, add only the three lines to that
+list:
 
 ```json
 {
@@ -77,9 +83,6 @@ which lies outside your project. To let a checkpoint go through there without a 
   }
 }
 ```
-
-Terminal sessions start in auto mode by default, where a classifier decides instead of these rules. Auto mode was not tried
-here, and neither was a real model that follows the text below.
 
 Then tell your sessions how to checkpoint. Add this to `~/.claude/CLAUDE.md`, for all your projects, or to the `CLAUDE.md`
 in one project's folder. If the file is not there, make it; if it is, keep what it says:
@@ -163,8 +166,8 @@ The plugin and the checker treat an empty value as unset. The reminder treats a 
 ## Optional hooks
 
 Two scripts in `plugins/checkpoint-compact/checker/` can run as ordinary Claude Code hooks. Put them in
-`~/.claude/settings.json`, with the path of your clone or of the installed plugin. If the file already has settings, add
-these to them:
+`~/.claude/settings.json`, with the path of your clone or of the installed plugin. If the file already has settings, put
+these inside its outer `{ }`, and if it already has a `hooks` part, into that part:
 
 ```json
 {
@@ -237,11 +240,12 @@ Version numbers are the Claude Code versions each was seen on.
 - In a headless session (`claude -p`) Claude Code refuses a plugin's compaction; in an interactive session it runs. Seen
   on 2.1.317, 2.1.318 and 2.1.356, with a local stand-in for the API. The tool therefore refuses a headless call. Up to
   0.3.0 it accepted one, and a run that ended its turn for it stopped there with nothing compacted.
-- An Esc between the turn's end and the compaction comes too late. The checker runs then, for about 30 milliseconds, and
-  Claude Code tells the plugin of a stop only afterwards. Press Esc again while the conversation is being compacted. Seen on
-  2.1.357, with a checker slowed down on purpose.
-- That Esc stopped a compaction is known only by Claude Code's words, "Compaction canceled.", as 2.1.356 and 2.1.357 have
-  them; no page gives them. Where a version says it otherwise, the compaction is tried once more when the next turn ends.
+- If you press Esc in the short gap between a turn's end and the compaction (about 30 milliseconds, while the checker runs),
+  the compaction still starts, because Claude Code tells the plugin of the stop only afterwards. Press Esc again while the
+  conversation is being compacted to cancel it. Seen on 2.1.357, with a checker slowed down on purpose.
+- That Esc stopped a compaction is known only by Claude Code's exact message, "Compaction canceled.", as seen on 2.1.356 and
+  2.1.357. Its documentation does not give this wording. If another version uses other words, the compaction is tried once
+  more when the next turn ends.
 - When an interactive session loads the plugin from a folder (`--plugin-dir`), Claude Code writes type files into
   `.claude-plugin/types/` in that folder, which ignores itself in git (its `.gitignore` holds `*`). Their bytes can
   change with no change to the plugin, and a headless start does not write them. Seen on 2.1.318. The plugin's
@@ -318,7 +322,8 @@ were not read again.
 
 Version 0.4.0, of 23 December 2026, was made by Claude Opus 5.6 in Claude Code. Another session of the same model tried
 to break it, and its findings were mended. Before release, Gemini 4 Neon, a model of Google, read the changes in this
-version, and then the mends that followed from its reading. The changes:
+version without running them, and then the mends that followed from its reading. Its last points were mended after that and
+not read again. The changes:
 
 - A call of the tool by a subagent or in a headless session is refused.
 - A checkpoint dropped after it was accepted is told to the session, with the reason. Esc drops it, in the
