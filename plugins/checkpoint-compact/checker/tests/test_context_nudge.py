@@ -33,7 +33,7 @@ class ContextNudgeTests(unittest.TestCase):
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory(prefix="context-nudge-")
         self.addCleanup(self.scratch.cleanup)
-        self.root = Path(self.scratch.name)
+        self.root = Path(self.scratch.name).resolve()  # the reminder refuses a state folder behind a link
         self.sid = "session-a"
         self.transcript = self.root / (self.sid + ".jsonl")
         self.state = self.root / "state"
@@ -281,7 +281,9 @@ class ContextNudgeTests(unittest.TestCase):
         self.settings.write_text(json.dumps({"autoCompactWindow": 700_000}), encoding="utf-8")
         self.assertEqual(NUDGE.window_size(opus, off, self.settings), 200_000)
         self.assertEqual(NUDGE.window_size(opus, dict(off, CONTEXT_NUDGE_WINDOW_TOKENS="700000"), self.settings), 700_000)
-        self.assertEqual(NUDGE.window_size(opus, {"CLAUDE_CODE_DISABLE_1M_CONTEXT": ""}, self.settings), 700_000)
+        for value, window in (("true", 200_000), ("Yes", 200_000), ("on", 200_000), ("0", 700_000), ("", 700_000)):
+            with self.subTest(switch=value):
+                self.assertEqual(NUDGE.window_size(opus, {"CLAUDE_CODE_DISABLE_1M_CONTEXT": value}, self.settings), window)
         self.write([request(used=160_000, model=opus)])
         self.assertIn("160000/200000", self.text(self.invoke(env=dict(self.env, **off))))
 

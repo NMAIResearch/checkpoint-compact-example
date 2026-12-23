@@ -37,7 +37,7 @@ class Scratch(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(prefix="checkpoint-compact-guards-")
         self.addCleanup(scratch.cleanup)
-        self.tmp = Path(scratch.name)
+        self.tmp = Path(scratch.name).resolve()  # the reminder refuses a state folder behind a link
         self.root = self.tmp / "records"
         self.root.mkdir(mode=0o700)
         self.env = {key: value for key, value in os.environ.items() if key not in SETTINGS}

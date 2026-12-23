@@ -17,9 +17,10 @@ Code's compaction threshold before the session has called the tool, Claude Code 
 resume file. A session therefore compacts at a moment it chose only when it reaches its checkpoint first, and that
 depends on how it is told to checkpoint and on Claude Code's compaction settings. By [Claude Code's
 documentation](https://code.claude.com/docs/en/model-config#default-auto-compact-thresholds), as read on 23 December
-2026, current models with a native window of 1M tokens compact near 400,000 tokens by default, and others at their context
-limit; `/autocompact` shows and sets a session's window. In the paired test below, the plugin's runs had the window raised
-to 700,000 tokens with `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, so that automatic compaction would not come first.
+2026, current models with a native window of 1M tokens compact near 400,000 tokens by default since version 2.1.334, and
+others at their context limit; `/autocompact` shows and sets a session's window. In the paired test below, the plugin's
+runs had the window raised to 700,000 tokens with `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, so that automatic compaction would
+not come first.
 
 Claude Code also compacts a long conversation you leave idle, by default from 200,000 tokens. To keep that from coming
 before your checkpoint, set `"idleCompaction": false` in your Claude Code settings.
@@ -70,8 +71,8 @@ not tested. The test does not show that the plugin keeps more of a session than 
 
 - Claude Code 2.1.299 or later in the terminal, by its documentation, which calls this kind of plugin a mod: from that
   version on a subagent's turn says that it is one, and the plugin relies on it. The tests, the validation and the
-  install passed on 2.1.356; the install was also tried on 2.1.325. Other versions have not been tested here, and no live
-  session has run this package.
+  install passed on 2.1.356; the install was also tried on 2.1.325. Other versions have not been tested here. The package
+  also ran in isolated terminal sessions of 2.1.356, against a scripted stand-in for the API and with no model.
 - Linux. The checker reads where an open file is from `/proc/self/fd`, and the reminder locks its state with `fcntl`.
 - Python 3, standard library only, for the checker and the reminder. Their tests passed with 3.11, 3.14 and 3.15;
   other versions have not been tested.
@@ -94,16 +95,17 @@ Start a new session, or run `/reload-plugins` in an open one. Then type `/plugin
 name `checkpoint-compact`. (`claude plugin details` shows no hooks for this kind of plugin.) If the name is missing, look
 for `disableAllHooks` in your settings or a rule of your organisation.
 
-The records folder lies outside your project, so Claude Code asks before a session writes or reads there. To let a
-checkpoint go through without that question, add these two rules to `~/.claude/settings.json`. No live session has tried
-them here.
+In Manual mode Claude Code asks before a session reads its own id, and before it writes or reads in the records folder,
+which lies outside your project. To let a checkpoint go through without a question, add these three rules to
+`~/.claude/settings.json`. In auto mode a classifier decides instead.
 
 ```json
 {
   "permissions": {
     "allow": [
       "Edit(~/.local/state/checkpoint-compact/**)",
-      "Read(~/.local/state/checkpoint-compact/**)"
+      "Read(~/.local/state/checkpoint-compact/**)",
+      "Bash(printenv CLAUDE_CODE_SESSION_ID)"
     ]
   }
 }
@@ -114,8 +116,8 @@ Then tell your sessions how to checkpoint. Paste this into your `CLAUDE.md`:
 ```text
 Checkpoints. In the main conversation only, when a step of long work is finished and nothing is running:
 1. Write a new file ~/.local/state/checkpoint-compact/PROJECT/RESUME_DATE-TIME.md. Its first line is "Session: " and
-   the value of $CLAUDE_CODE_SESSION_ID. Then the task, what is done, what is open, the next step and the files that
-   matter.
+   the id that `printenv CLAUDE_CODE_SESSION_ID` prints. Then the task, what is done, what is open, the next step and
+   the files that matter.
 2. Run sha256sum on it.
 3. Call checkpoint_compact with the file's absolute path (no ~), that sum and one line on why this is a clean point.
    Then end your turn.
@@ -123,8 +125,9 @@ If the call is refused, mend what the refusal names, take the sum again and call
 use that one. Do not change the file after an accepted call.
 ```
 
-If you set `CHECKPOINT_COMPACT_ROOT`, change the folder in the text and in both rules. A rule for an absolute path starts
-with two slashes, as in `Edit(//srv/records/**)`.
+If you set `CHECKPOINT_COMPACT_ROOT`, change the folder in the text and in the first two rules. A rule for an absolute
+path starts with two slashes, as in `Edit(//srv/records/**)`. If your home folder or a folder below it is a link, add
+those two rules for the real path as well; `readlink -f ~/.local/state/checkpoint-compact` shows it.
 
 ## How it works
 
@@ -133,15 +136,16 @@ with two slashes, as in `Edit(//srv/records/**)`.
    does not hold.
 2. The session writes its resume file and calls the tool. The plugin runs its checker, `checker/checkpoint.py check` in
    the plugin's folder, as a local process from an argument list, with no shell. A refused call says why and changes
-   nothing; the session can fix the file and call again. A subagent's call is refused.
+   nothing; the session can fix the file and call again. A subagent's call is refused, and so is a call in a headless
+   session (`claude -p` or the SDK), which then goes on with its work.
 3. An accepted call waits for the end of the session's turn. The checker then runs again, and a file changed since the
    call is not compacted on. While another turn of the main loop is under way, whether before that check or after it,
    the request waits for the next turn end, four times at most in all. A subagent's turn end does nothing. A call
    accepted after an earlier one replaces it; when two calls are checked at the same time, the first to be accepted
-   stands and the other is refused. The session's end drops the request, and so does stopping the turn it waits for, but
-   a compaction already asked of Claude Code is not called back. When an accepted request is dropped and the session
-   goes on, a note with the reason is added to the conversation. It is read at the next turn; an idle session is not
-   woken.
+   stands and the other is refused. The session's end drops the request, but a compaction already asked of Claude Code
+   is not called back. Pressing Esc drops it too, in the turn it waits for or during the compaction. When an accepted
+   request is dropped and the session goes on, a note with the reason is added to the conversation; after Esc it says not
+   to call again for that checkpoint unless asked. It is read at the next turn; an idle session is not woken.
 4. The plugin asks Claude Code to compact the conversation, with instructions that the summary begin with a line
    naming the resume file and its SHA-256, and keep what the session asked to keep.
 5. After the compaction, the plugin adds a note naming the resume file to the conversation and queues a prompt asking
@@ -222,9 +226,11 @@ Two scripts in `plugins/checkpoint-compact/checker/` can run as ordinary Claude 
   3. the window in your Claude Code user settings, which `/autocompact` writes, for the model or for all models;
   4. Claude Code's documented default: 400,000 tokens for a model with a native 1M window, 200,000 for one without.
 
+  Before 2.1.334 that 400,000 was 1M, and it still is for a conversation resumed past 400,000 tokens, until it compacts.
+
   An older model run with extended context, and a name the script does not know, as some providers and gateways use,
   count as 200,000 in step 4. For such a name that is this script's careful figure: Claude Code assumes 1M for a name it
-  cannot match, since 2.1.323. If the reminder comes too early, set `CONTEXT_NUDGE_WINDOW_TOKENS`.
+  cannot match, since 2.1.323. In all these cases, if the reminder comes too early, set `CONTEXT_NUDGE_WINDOW_TOKENS`.
 
   Claude Code caps a set window at what the model holds. The reminder does so only with
   `CLAUDE_CODE_DISABLE_1M_CONTEXT=1`, where steps 2 to 4 count at most 200,000. So set no larger window for an older
@@ -241,7 +247,7 @@ Two scripts in `plugins/checkpoint-compact/checker/` can run as ordinary Claude 
 - A checkpoint the tool accepted but has not yet compacted on survives a compaction the plugin did not ask for
   (Claude Code's automatic one, or `/compact`): at the next turn end the plugin can compact again, on the resume file
   written before that compaction. This is read from the code; it has not been seen in a live session.
-- In a headless session it has not compacted where that was tried (see the known behaviours below).
+- It does not compact a headless session (see the known behaviours below).
 - It checks a resume file's place, size, digest, age and opening lines, not whether what the file says is right or
   enough.
 - It does not show that a compaction keeps more of the session; see the paired test above.
@@ -256,15 +262,16 @@ Two scripts in `plugins/checkpoint-compact/checker/` can run as ordinary Claude 
 
 Version numbers are the Claude Code versions each was seen on.
 
-- In a headless session (`claude -p`) the plugin loads and its tool accepts a checkpoint, but Claude Code refuses the
-  compaction, so nothing compacts; in an interactive session the compaction runs. Seen on Claude Code 2.1.317 and
-  2.1.318, with a local stand-in for the API.
+- In a headless session (`claude -p`) Claude Code refuses a plugin's compaction; in an interactive session it runs. Seen
+  on 2.1.317, 2.1.318 and 2.1.356, with a local stand-in for the API. The tool therefore refuses a headless call. Up to
+  0.3.0 it accepted one, and a run that ended its turn for it stopped there with nothing compacted.
 - When an interactive session loads the plugin from a folder (`--plugin-dir`), Claude Code writes type files into
   `.claude-plugin/types/` in that folder, which ignores itself in git (its `.gitignore` holds `*`). Their bytes can
   change with no change to the plugin, and a headless start does not write them. Seen on 2.1.318. The plugin's
   `tsconfig.json` points at them, for authoring only.
-- The optional reminder can, once and straight after a compaction, show the usage figure from before it; the cause is
-  not established. Seen once in 22 compactions of one session, and in 2 of 3 runs on the stand-in, those on 2.1.318.
+- The optional reminder can, once and straight after a compaction, show the usage figure from before it. Seen once in 22
+  compactions of one session, and in 2 of 3 runs on the stand-in, those on 2.1.318. The likely cause: its hook can run
+  before Claude Code has written the compaction to the session file, as in 3 of 3 runs on the stand-in with 2.1.356.
 
 ## Tests
 
@@ -293,11 +300,12 @@ prompt line and the shorter transcript lines, was made by Claude Opus 5.6 in Cla
 changes without running them, called them fit after changes and named four points. They are mended here, and the mends
 were not read again.
 
-Version 0.4.0, of 23 December 2026, was made by Claude Opus 5.6 in Claude Code. No other lab's model has read its
-changes:
+Version 0.4.0, of 23 December 2026, was made by Claude Opus 5.6 in Claude Code. Another session of the same model tried
+to break it, and its findings were mended. No other lab's model has read the changes:
 
-- A subagent's call of the tool is refused.
-- A checkpoint dropped after it was accepted is told to the session, with the reason, and stopping the turn drops it.
+- A call of the tool by a subagent or in a headless session is refused.
+- A checkpoint dropped after it was accepted is told to the session, with the reason. Esc drops it, in the turn or during
+  the compaction.
 - The reminder starts afresh after each compaction. It reads the settings in `CLAUDE_CONFIG_DIR` and counts at most
   200,000 tokens with `CLAUDE_CODE_DISABLE_1M_CONTEXT=1`.
 

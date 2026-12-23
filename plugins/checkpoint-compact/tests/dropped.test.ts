@@ -1,9 +1,11 @@
 // Tests for a checkpoint that must not be compacted on, and for what the session is told, run with `claude plugin test`.
 // What matters: a subagent's call is refused before anything is read, so the main conversation is never compacted for it;
+// a headless session's call is refused too, so that its one turn goes on;
 // an accepted checkpoint that is dropped adds one note with the reason and sends no prompt, because a prompt could send
 // a session round in a loop where every compaction is refused; no note comes when the session has ended, a newer request
 // has replaced the one dropped or the conversation has changed; a main-loop turn the person stops drops the checkpoint
-// for good, while a stopped subagent does not.
+// for good, while a stopped subagent does not. A compaction they stop is tested in attempt.test.ts, whose fake $ passes a
+// refusal's own text on, as Claude Code does; a stub that throws here reaches the plugin with another text.
 import { expect, test } from 'claude-code/testing'
 
 const SID = 'session-under-test'
@@ -88,6 +90,7 @@ test('a checkpoint dropped at the turn end is told to the session once, with the
   expect(seen.notes.length).toBe(1)
   expect(seen.notes[0]).toContain(RESUME)
   expect(seen.notes[0]).toContain('not compacted: the file changed')
+  expect(seen.notes[0]).toContain('write a new resume file and call the tool again')
 })
 
 test('a compaction another hook skipped is told to the session too', async ($, on) => {
@@ -138,6 +141,21 @@ test('a turn the person stops drops the checkpoint for good and says so', async 
   expect(seen.logs).toEqual(['not compacted: the turn was stopped'])
   expect(seen.notes.length).toBe(1)
   expect(seen.notes[0]).toContain('the turn was stopped')
+  expect(seen.notes[0]).toContain('Do not call the tool again')
+  expect(seen.notes[0]).not.toContain('write a new resume file')
+})
+
+test("a headless session's call is refused before the checker runs; a session with a person at the prompt can call", async ($, on) => {
+  const seen = stubs(on)
+  await $.session.start({ cwd: '/work', surface: null, isInteractive: false })
+  const r = await ask($)
+  expect(String(r.result)).toContain('refused: a headless session')
+  expect(String(r.result)).toContain('go on with your work in this turn')
+  expect(seen.runs).toBe(0)
+  await turnEnd($)
+  expect(seen.compacts.length).toBe(0)
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  expect(String((await ask($)).result)).toContain('accepted')
 })
 
 test('a stopped subagent does not drop the checkpoint, and a stopped turn with none pending adds nothing', async ($, on) => {

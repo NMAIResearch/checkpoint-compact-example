@@ -209,7 +209,8 @@ def window_size(model, env, settings=None):
         window = configured_window(model, settings)
     if window is None:
         window = default_window(model)
-    return min(window, DEFAULT_OTHERS) if env.get("CLAUDE_CODE_DISABLE_1M_CONTEXT") == "1" else window
+    off = env.get("CLAUDE_CODE_DISABLE_1M_CONTEXT", "").lower() in ("1", "true", "yes", "on")  # as Claude Code reads it
+    return min(window, DEFAULT_OTHERS) if off else window
 
 
 def current_band(used, window):

@@ -59,6 +59,9 @@ let starts = 0
 const queuedResumes = new Set()
 // Whether the prompt's row is drawn as one line, as read at the session's start.
 let quiet = false
+// Whether nobody is at the prompt (claude -p, the SDK), as read at the session's start: Claude Code refuses a plugin's
+// compaction there, and a session that ended its one turn for it would stop half done.
+let headless = false
 
 function message(error) {
   try {
@@ -147,11 +150,13 @@ function waitNote(request) {
     'since, this note is out of date: carry on with your work.'
 }
 
-// The note added when an accepted request is dropped, with why: the session was told to expect a compaction.
-function dropNote(request, why) {
-  return PLUGIN + ': the accepted checkpoint ' + request.resume + ' was dropped, ' + why + '. If that can be mended and ' +
-    'this is still a clean point, write a new resume file and call the tool again. If you have called it since, this ' +
-    'note is out of date.'
+// The note added when an accepted request is dropped, with why: the session was told to expect a compaction. After a stop
+// it does not invite the session to do again what was just stopped.
+function dropNote(request, why, stopped) {
+  return PLUGIN + ': the accepted checkpoint ' + request.resume + ' was dropped, ' + why + '. ' + (stopped
+    ? 'Do not call the tool again for this checkpoint unless you are asked to.'
+    : 'If that can be mended and this is still a clean point, write a new resume file and call the tool again.') +
+    ' If you have called it since, this note is out of date.'
 }
 
 // A transcript line. Claude Code puts the plugin's name before it, so the text does not repeat it.
@@ -209,13 +214,13 @@ async function tell($, text, what, onStored = () => {}) {
 
 // Tells the session that its accepted request was dropped, unless the session has ended, a newer request replaced this one
 // or the conversation changed. It sends no prompt: where every compaction is refused, one could start a loop. Never throws.
-async function tellDropped($, request, current, why) {
+async function tellDropped($, request, current, why, stopped) {
   try {
     if (stale(request, current, await $.session.id())) return
   } catch (_error) {
     return
   }
-  await tell($, dropNote(request, why), 'the note that the checkpoint was dropped')
+  await tell($, dropNote(request, why, stopped), 'the note that the checkpoint was dropped')
 }
 
 // Sends the prompt to read the resume file. Returns '' once it is on its way, or why it could not be sent; a refusal that
@@ -244,7 +249,8 @@ function sendPrompt($, request, notedAt) {
 // called with no wait after that check. Returns { said, wait, mark, dropped }: what happened, also written to the transcript
 // when it can be, whether the request is to wait for the next turn end of the main loop, and, when it is, the count ended()
 // gave (the main loop's turn ends) at the point the decision rests on, so that the caller can see a turn end it missed;
-// dropped is true when nothing was compacted and the request is not to be tried again.
+// dropped is true when nothing was compacted and the request is not to be tried again, and stopped when that is because
+// the compaction was stopped.
 // With mayWait it waits while busy() says another turn of the main loop is under way, and after a compaction call that
 // the engine refused (it compacts only between turns): a refusal while busy() says a turn is under way waits for that
 // turn's end; one after a turn of the main loop ended during the call is explained by that turn, which has gone, so its
@@ -252,9 +258,9 @@ function sendPrompt($, request, notedAt) {
 // turn may have started that busy() has not yet seen. At most MAX_WAITS waits in all. Never throws.
 export async function attempt($, request, current = () => true, busy = () => false, mayWait = false, ended = () => 0) {
   let compacted = false
-  const refuse = (why) => {
+  const refuse = (why, stopped = false) => {
     note($, 'not compacted: ' + why)
-    return { said: 'not compacted: ' + why, wait: false, dropped: true }
+    return { said: 'not compacted: ' + why, wait: false, dropped: true, stopped }
   }
   const hold = (why, mark) => {
     request.waits = (request.waits || 0) + 1
@@ -282,6 +288,8 @@ export async function attempt($, request, current = () => true, busy = () => fal
       result = await $.session.compact({ instructions: instructions(request) })
     } catch (error) {
       if (!mayWait) return refuse(message(error))
+      // Claude Code's text when Esc stops a compaction, as 2.1.356 words it. A stop is not a refusal to try again after.
+      if (/compaction cancell?ed/i.test(message(error))) return refuse('the compaction was stopped', true)
       const why = 'the compaction was refused (' + message(error) + ')'
       const later = stale(request, current, await $.session.id())
       if (later) return refuse(why + '; ' + later)
@@ -338,7 +346,7 @@ async function drive($, request) {
   const live = () => request.generation === generation
   for (;;) {
     const outcome = await attempt($, request, live, () => running.size > 0, true, () => ends)
-    if (outcome.dropped) await tellDropped($, request, live, outcome.said)
+    if (outcome.dropped) await tellDropped($, request, live, outcome.said, outcome.stopped)
     if (!outcome.wait || !live()) return
     if (ends === outcome.mark && !request.told) {
       request.told = true
@@ -354,6 +362,7 @@ async function drive($, request) {
 export function register(on) {
   on('session.start', async ($, e, next) => {
     await $.tool.register({ name: TOOL, description: DESCRIPTION, inputSchema: SCHEMA, isDeferred: false })
+    headless = e.isInteractive === false
     quiet = usable(await $.env.get('CHECKPOINT_COMPACT_QUIET_PROMPT')) === '1'
     return next(e)
   })
@@ -404,6 +413,9 @@ export function register(on) {
     if (e.agentId !== undefined) {
       return { result: 'refused: only the main conversation can ask for its own compaction. Nothing changed.' }
     }
+    if (headless) {
+      return { result: 'refused: a headless session cannot be compacted by a plugin. Nothing changed; go on with your work in this turn.' }
+    }
     const resume = typeof e.resume_path === 'string' ? e.resume_path : ''
     const sha256 = typeof e.resume_sha256 === 'string' ? e.resume_sha256.toLowerCase() : ''
     if (!resume.startsWith('/') || !DIGEST.test(sha256)) {
@@ -431,7 +443,7 @@ export function register(on) {
   })
 
   // A turn end of the main loop is counted, then takes the pending request, if there is one, and holds it (drive). A turn
-  // the person stopped drops the request instead: stopping is the one brake between the accepted call and the compaction.
+  // the person stopped drops the request instead, as attempt does when they stop the compaction itself.
   // drive and tellDropped never throw.
   on('turn.complete', async ($, e, next) => {
     const answered = await next(e)
@@ -444,7 +456,7 @@ export function register(on) {
     if (e.isAborted) {
       const why = 'not compacted: the turn was stopped'
       note($, why)
-      await tellDropped($, request, () => request.generation === generation, why)
+      await tellDropped($, request, () => request.generation === generation, why, true)
       return answered
     }
     await drive($, request)
