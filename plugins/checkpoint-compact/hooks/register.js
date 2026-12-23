@@ -147,6 +147,13 @@ function waitNote(request) {
     'since, this note is out of date: carry on with your work.'
 }
 
+// The note added when an accepted request is dropped, with why: the session was told to expect a compaction.
+function dropNote(request, why) {
+  return PLUGIN + ': the accepted checkpoint ' + request.resume + ' was dropped, ' + why + '. If that can be mended and ' +
+    'this is still a clean point, write a new resume file and call the tool again. If you have called it since, this ' +
+    'note is out of date.'
+}
+
 // A transcript line. Claude Code puts the plugin's name before it, so the text does not repeat it.
 function note($, text) {
   try {
@@ -200,6 +207,17 @@ async function tell($, text, what, onStored = () => {}) {
   }
 }
 
+// Tells the session that its accepted request was dropped, unless the session has ended, a newer request replaced this one
+// or the conversation changed. It sends no prompt: where every compaction is refused, one could start a loop. Never throws.
+async function tellDropped($, request, current, why) {
+  try {
+    if (stale(request, current, await $.session.id())) return
+  } catch (_error) {
+    return
+  }
+  await tell($, dropNote(request, why), 'the note that the checkpoint was dropped')
+}
+
 // Sends the prompt to read the resume file. Returns '' once it is on its way, or why it could not be sent; a refusal that
 // comes later is written to the transcript when it comes.
 function sendPrompt($, request, notedAt) {
@@ -223,9 +241,10 @@ function sendPrompt($, request, notedAt) {
 // One try at compacting on a request taken from the queue: check it again, compact, then add the note naming the resume
 // file and queue the prompt to read it. current() says whether the request is still the live one. Before the checker, the
 // compaction, the note and the prompt, the session id is read and the request checked with stale(), and the action is
-// called with no wait after that check. Returns { said, wait, mark }: what happened, also written to the transcript when
-// it can be, whether the request is to wait for the next turn end of the main loop, and, when it is, the count ended()
-// gave (the main loop's turn ends) at the point the decision rests on, so that the caller can see a turn end it missed.
+// called with no wait after that check. Returns { said, wait, mark, dropped }: what happened, also written to the transcript
+// when it can be, whether the request is to wait for the next turn end of the main loop, and, when it is, the count ended()
+// gave (the main loop's turn ends) at the point the decision rests on, so that the caller can see a turn end it missed;
+// dropped is true when nothing was compacted and the request is not to be tried again.
 // With mayWait it waits while busy() says another turn of the main loop is under way, and after a compaction call that
 // the engine refused (it compacts only between turns): a refusal while busy() says a turn is under way waits for that
 // turn's end; one after a turn of the main loop ended during the call is explained by that turn, which has gone, so its
@@ -235,7 +254,7 @@ export async function attempt($, request, current = () => true, busy = () => fal
   let compacted = false
   const refuse = (why) => {
     note($, 'not compacted: ' + why)
-    return { said: 'not compacted: ' + why, wait: false }
+    return { said: 'not compacted: ' + why, wait: false, dropped: true }
   }
   const hold = (why, mark) => {
     request.waits = (request.waits || 0) + 1
@@ -319,6 +338,7 @@ async function drive($, request) {
   const live = () => request.generation === generation
   for (;;) {
     const outcome = await attempt($, request, live, () => running.size > 0, true, () => ends)
+    if (outcome.dropped) await tellDropped($, request, live, outcome.said)
     if (!outcome.wait || !live()) return
     if (ends === outcome.mark && !request.told) {
       request.told = true
@@ -381,6 +401,9 @@ export function register(on) {
   // The filter is the tool's full name (mcp__, the plugin's name, two underscores, the tool's name), written out so that
   // `claude plugin validate` can read it.
   on('tool.call', { tool: 'mcp__checkpoint-compact__checkpoint_compact' }, async ($, e) => {
+    if (e.agentId !== undefined) {
+      return { result: 'refused: only the main conversation can ask for its own compaction. Nothing changed.' }
+    }
     const resume = typeof e.resume_path === 'string' ? e.resume_path : ''
     const sha256 = typeof e.resume_sha256 === 'string' ? e.resume_sha256.toLowerCase() : ''
     if (!resume.startsWith('/') || !DIGEST.test(sha256)) {
@@ -407,8 +430,9 @@ export function register(on) {
     return { result: 'refused: the checkpoint tool failed (' + kind + '). Nothing changed; tell the user.' }
   })
 
-  // A turn end of the main loop is counted, then takes the pending request, if there is one, and holds it (drive). drive
-  // never throws.
+  // A turn end of the main loop is counted, then takes the pending request, if there is one, and holds it (drive). A turn
+  // the person stopped drops the request instead: stopping is the one brake between the accepted call and the compaction.
+  // drive and tellDropped never throw.
   on('turn.complete', async ($, e, next) => {
     const answered = await next(e)
     if (e.agentId !== undefined) return answered
@@ -417,6 +441,12 @@ export function register(on) {
     if (pending === null) return answered
     const request = pending
     pending = null
+    if (e.isAborted) {
+      const why = 'not compacted: the turn was stopped'
+      note($, why)
+      await tellDropped($, request, () => request.generation === generation, why)
+      return answered
+    }
     await drive($, request)
     return answered
   })
