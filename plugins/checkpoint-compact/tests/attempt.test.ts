@@ -6,7 +6,7 @@ import { expect, test } from 'claude-code/testing'
 import { attempt, compactAt, register } from '../hooks/register.js'
 
 const SID = 'session-under-test'
-const RESUME = '/home/user/.local/state/checkpoint-compact/lead/RESUME_2000-01-01_1100.md'
+const RESUME = '/srv/records/lead/RESUME_2000-01-01_1100.md'
 const DIGEST = 'a'.repeat(64)
 
 function fakeHost(compact: () => any) {
@@ -18,7 +18,7 @@ function fakeHost(compact: () => any) {
       compact: async () => compact(),
       append: async (p: any) => ({ message: p.message, uuid: 'u1' }),
     },
-    plugin: { name: 'checkpoint-compact', root: '/home/user/plugins/checkpoint-compact' },
+    plugin: { name: 'checkpoint-compact', root: '/srv/plugins/checkpoint-compact' },
     env: { get: async (_name: string) => undefined },
     process: {
       run: async () => {

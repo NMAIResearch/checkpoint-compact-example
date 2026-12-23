@@ -20,8 +20,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 const SID = 'session-under-test'
-const RESUME = '/home/user/.local/state/checkpoint-compact/lead/RESUME_2000-01-01_1100.md'
-const OTHER = '/home/user/.local/state/checkpoint-compact/lead/RESUME_2000-01-01_1130.md'
+const RESUME = '/srv/records/lead/RESUME_2000-01-01_1100.md'
+const OTHER = '/srv/records/lead/RESUME_2000-01-01_1130.md'
 const DIGEST = 'a'.repeat(64)
 const TOOL = 'mcp__checkpoint-compact__checkpoint_compact'
 const PEER = 'Another Claude session sent a message: the audit figures are in.'
