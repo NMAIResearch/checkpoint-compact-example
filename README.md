@@ -23,56 +23,23 @@ runs had the window raised to 700,000 tokens with `CLAUDE_CODE_AUTO_COMPACT_WIND
 not come first.
 
 Claude Code also compacts a long conversation you leave idle, by default from 200,000 tokens. To keep that from coming
-before your checkpoint, set `"idleCompaction": false` in your Claude Code settings.
+before your checkpoint, set `"idleCompaction": false` in `~/.claude/settings.json`. That is from its documentation and was
+not tried here.
+
+What the plugin gives is the moment and a checked file, not a better memory. In one small test, sessions compacted by the
+plugin answered 18, 20 and 19 of 20 questions about earlier work, and sessions compacted by Claude Code itself 19, 19 and
+19; see [The paired test](#the-paired-test).
 
 It is shared as a worked example of one workstation's practice, not as a general product. Read the code and adapt it
 to your own workflow before relying on it. To set it up, go to [Requirements](#requirements) and [Install](#install).
 
-## Why this workstation uses it
-
-A tie to know first: Claude sessions built this plugin, ran the paired test below and wrote this page, and Anthropic
-makes both Claude Code and the Claude models those sessions ran on.
-
-On the workstation this comes from, several Claude Code sessions run long pieces of work side by side, and each keeps
-its state in shared records that the other sessions and the person running them can read. The plugin was built so that
-a session could compact at a clean point, with its state saved to those records first, without anyone typing
-`/compact` in each window.
-
-What it gives is the timing and the file, not a better summary. A session compacts after a step is finished rather than
-in the middle of one, and the resume file it leaves is checked, kept and can be read by anyone, so the work can be taken
-up from it, by the same session or another. The paired test below found no difference in what a session remembered
-afterwards; the plugin is kept for these two reasons.
-
-It is in daily use there. Counted on 12 November 2026 in 48 session files of the workstation's main project folder:
-711 calls of the tool, 664 of them accepted. The closing step, from the call to the compaction, cost 0.34 dollars at
-list prices at the median, and all closing steps together 1.52 per cent of those sessions' use at list. One model had
-no row of its own in the price table, and its requests were priced at the table's highest Claude row.
-
-## The paired test
-
-One small test, reported on 12 November 2026, and it is exploratory. The measured runs used Claude Opus 5.5. Every run
-started from one saved session state of about 400,000 tokens, built from the workstation's own records, and after one
-compaction answered 20 questions about the earlier work.
-
-- **Two probes came first.** With nothing compacted, a run answered 20 of 20 right; after one normal automatic
-  compaction, 17 of 20. The planned, larger test needed these two at least 4 apart to have room to show a gain, so it
-  stopped there, and the three pairs below were run as a smaller follow-up.
-- **Three pairs.** In each, one run used this plugin with its pointer, its reminder and its resume turn, and the other
-  Claude Code's normal automatic compaction. The plugin's runs answered 18, 20 and 19 of 20 right, and the automatic
-  runs 19, 19 and 19. No run gave a stale or a wrong answer; the rest were left unanswered.
-- **Time and cost.** The plugin's runs took longer (21.5 to 26.1 minutes, against 14.4 to 18.8) and their recorded
-  requests cost more at list prices, $2.61 to $6.34 more a pair, without the compaction calls, which the session files
-  do not hold; part of the difference may come from caching, an inference the test did not check.
-
-Only runs in which the session reached its checkpoint would have counted, and repeated compactions in one session were
-not tested. The test does not show that the plugin keeps more of a session than automatic compaction does.
-
 ## Requirements
 
-- Claude Code 2.1.299 or later in the terminal, by its documentation, which calls this kind of plugin a mod: from that
-  version on a subagent's turn says that it is one, and the plugin relies on it. The tests, the validation and the
-  install passed on 2.1.356; the install was also tried on 2.1.325. Other versions have not been tested here. The package
-  also ran in isolated terminal sessions of 2.1.356, against a scripted stand-in for the API and with no model.
+- Claude Code in the terminal. This version was tried on 2.1.356 only: the tests, the validation and the install passed
+  there. The documentation calls this kind of plugin a mod. It names 2.1.299 as the first version in which a subagent's
+  turn says that it is one, and the plugin relies on that. For the other calls the plugin makes, `session.compact` and
+  `session.append` among them, it gives no lowest version. The package also ran in isolated terminal sessions of 2.1.356,
+  against a scripted stand-in for the API and with no model.
 - Linux. The checker reads where an open file is from `/proc/self/fd`, and the reminder locks its state with `fcntl`.
 - Python 3, standard library only, for the checker and the reminder. Their tests passed with 3.11, 3.14 and 3.15;
   other versions have not been tested.
@@ -96,8 +63,8 @@ name `checkpoint-compact`. (`claude plugin details` shows no hooks for this kind
 for `disableAllHooks` in your settings or a rule of your organisation.
 
 In Manual mode Claude Code asks before a session reads its own id, and before it writes or reads in the records folder,
-which lies outside your project. To let a checkpoint go through without a question, add these three rules to
-`~/.claude/settings.json`. In auto mode a classifier decides instead.
+which lies outside your project. To let a checkpoint go through there without a question, put these three rules in
+`~/.claude/settings.json`. If the file already has settings, add these to them.
 
 ```json
 {
@@ -111,10 +78,14 @@ which lies outside your project. To let a checkpoint go through without a questi
 }
 ```
 
-Then tell your sessions how to checkpoint. Paste this into your `CLAUDE.md`:
+Terminal sessions start in auto mode by default, where a classifier decides instead of these rules. Auto mode was not tried
+here, and neither was a real model that follows the text below.
+
+Then tell your sessions how to checkpoint. Add this to `~/.claude/CLAUDE.md`, for all your projects, or to the `CLAUDE.md`
+in one project's folder. If the file is not there, make it; if it is, keep what it says:
 
 ```text
-Checkpoints. In the main conversation only, when a step of long work is finished and nothing is running:
+Checkpoints. In the main conversation only, when a step of long work is finished and you are waiting for no result:
 1. Write a new file ~/.local/state/checkpoint-compact/PROJECT/RESUME_DATE-TIME.md. Its first line is "Session: " and
    the id that `printenv CLAUDE_CODE_SESSION_ID` prints. Then the task, what is done, what is open, the next step and
    the files that matter.
@@ -143,7 +114,8 @@ those two rules for the real path as well; `readlink -f ~/.local/state/checkpoin
    the request waits for the next turn end, four times at most in all. A subagent's turn end does nothing. A call
    accepted after an earlier one replaces it; when two calls are checked at the same time, the first to be accepted
    stands and the other is refused. The session's end drops the request, but a compaction already asked of Claude Code
-   is not called back. Pressing Esc drops it too, in the turn it waits for or during the compaction. When an accepted
+   is not called back. Pressing Esc drops it too: in the turn it waits for, in a turn that runs while it is being checked, or
+   during the compaction. When an accepted
    request is dropped and the session goes on, a note with the reason is added to the conversation; after Esc it says not
    to call again for that checkpoint unless asked. It is read at the next turn; an idle session is not woken.
 4. The plugin asks Claude Code to compact the conversation, with instructions that the summary begin with a line
@@ -191,8 +163,9 @@ The plugin and the checker treat an empty value as unset. The reminder treats a 
 
 ## Optional hooks
 
-Two scripts in `plugins/checkpoint-compact/checker/` can run as ordinary Claude Code hooks. Wire them in your
-`settings.json`, with the path of your clone or of the installed plugin:
+Two scripts in `plugins/checkpoint-compact/checker/` can run as ordinary Claude Code hooks. Put them in
+`~/.claude/settings.json`, with the path of your clone or of the installed plugin. If the file already has settings, add
+these to them:
 
 ```json
 {
@@ -250,7 +223,7 @@ Two scripts in `plugins/checkpoint-compact/checker/` can run as ordinary Claude 
 - It does not compact a headless session (see the known behaviours below).
 - It checks a resume file's place, size, digest, age and opening lines, not whether what the file says is right or
   enough.
-- It does not show that a compaction keeps more of the session; see the paired test above.
+- It does not show that a compaction keeps more of the session; see the paired test below.
 - It keeps nothing between sessions and calls no network service. The checker writes nothing; the optional reminder
   writes one small state file per session.
 - It assumes the records folder is not renamed or replaced while sessions run. The pointer checks the files it names
@@ -265,6 +238,8 @@ Version numbers are the Claude Code versions each was seen on.
 - In a headless session (`claude -p`) Claude Code refuses a plugin's compaction; in an interactive session it runs. Seen
   on 2.1.317, 2.1.318 and 2.1.356, with a local stand-in for the API. The tool therefore refuses a headless call. Up to
   0.3.0 it accepted one, and a run that ended its turn for it stopped there with nothing compacted.
+- That Esc stopped a compaction is known only by Claude Code's words, "Compaction canceled.", as 2.1.356 has them; no page
+  gives them. Where a version says it otherwise, the compaction is tried once more when the next turn ends.
 - When an interactive session loads the plugin from a folder (`--plugin-dir`), Claude Code writes type files into
   `.claude-plugin/types/` in that folder, which ignores itself in git (its `.gitignore` holds `*`). Their bytes can
   change with no change to the plugin, and a headless start does not write them. Seen on 2.1.318. The plugin's
@@ -272,6 +247,45 @@ Version numbers are the Claude Code versions each was seen on.
 - The optional reminder can, once and straight after a compaction, show the usage figure from before it. Seen once in 22
   compactions of one session, and in 2 of 3 runs on the stand-in, those on 2.1.318. The likely cause: its hook can run
   before Claude Code has written the compaction to the session file, as in 3 of 3 runs on the stand-in with 2.1.356.
+
+## Why this workstation uses it
+
+A tie to know first: Claude sessions built this plugin, ran the paired test below and wrote this page, and Anthropic
+makes both Claude Code and the Claude models those sessions ran on.
+
+On the workstation this comes from, several Claude Code sessions run long pieces of work side by side, and each keeps
+its state in shared records that the other sessions and the person running them can read. The plugin was built so that
+a session could compact at a clean point, with its state saved to those records first, without anyone typing
+`/compact` in each window.
+
+What it gives is the timing and the file, not a better summary. A session compacts after a step is finished rather than
+in the middle of one, and the resume file it leaves is checked, kept and can be read by anyone, so the work can be taken
+up from it, by the same session or another. The paired test below found no difference in what a session remembered
+afterwards; the plugin is kept for these two reasons.
+
+It is in daily use there. Counted on 12 November 2026 in 48 session files of the workstation's main project folder:
+711 calls of the tool, 664 of them accepted. The closing step, from the call to the compaction, cost 0.34 dollars at
+list prices at the median, and all closing steps together 1.52 per cent of those sessions' use at list. One model had
+no row of its own in the price table, and its requests were priced at the table's highest Claude row.
+
+## The paired test
+
+One small test, reported on 12 November 2026, and it is exploratory. The measured runs used Claude Opus 5.5. Every run
+started from one saved session state of about 400,000 tokens, built from the workstation's own records, and after one
+compaction answered 20 questions about the earlier work.
+
+- **Two probes came first.** With nothing compacted, a run answered 20 of 20 right; after one normal automatic
+  compaction, 17 of 20. The planned, larger test needed these two at least 4 apart to have room to show a gain, so it
+  stopped there, and the three pairs below were run as a smaller follow-up.
+- **Three pairs.** In each, one run used this plugin with its pointer, its reminder and its resume turn, and the other
+  Claude Code's normal automatic compaction. The plugin's runs answered 18, 20 and 19 of 20 right, and the automatic
+  runs 19, 19 and 19. No run gave a stale or a wrong answer; the rest were left unanswered.
+- **Time and cost.** The plugin's runs took longer (21.5 to 26.1 minutes, against 14.4 to 18.8) and their recorded
+  requests cost more at list prices, $2.61 to $6.34 more a pair, without the compaction calls, which the session files
+  do not hold; part of the difference may come from caching, an inference the test did not check.
+
+Only runs in which the session reached its checkpoint would have counted, and repeated compactions in one session were
+not tested. The test does not show that the plugin keeps more of a session than automatic compaction does.
 
 ## Tests
 
@@ -291,7 +305,7 @@ a FIFO. They do not show how the plugin behaves in a live session.
 
 ## Review status and AI assistance
 
-**AI disclosure.** Written with AI assistance under the author's direction. Anthropic's Claude Opus 5.5, in Claude Code
+**AI disclosure.** Written with AI assistance. Anthropic's Claude Opus 5.5, in Claude Code
 sessions, wrote the plugin, the checker and their tests, and made this package. OpenAI Codex wrote the first version of
 the optional reminder and its tests. Claude sessions set up and ran the paired test above: Claude Opus 5.5 sessions
 built its tools and made the measured runs, and a Claude Fable 5.2 session drew their order and launched them. A model
@@ -301,11 +315,12 @@ changes without running them, called them fit after changes and named four point
 were not read again.
 
 Version 0.4.0, of 23 December 2026, was made by Claude Opus 5.6 in Claude Code. Another session of the same model tried
-to break it, and its findings were mended. No other lab's model has read the changes:
+to break it, and its findings were mended. Before release, Gemini 4 Neon, a model of Google, read the changes in this
+version, and then the mends that followed from its reading. The changes:
 
 - A call of the tool by a subagent or in a headless session is refused.
-- A checkpoint dropped after it was accepted is told to the session, with the reason. Esc drops it, in the turn or during
-  the compaction.
+- A checkpoint dropped after it was accepted is told to the session, with the reason. Esc drops it, in a
+  turn, during a check or during the compaction.
 - The reminder starts afresh after each compaction. It reads the settings in `CLAUDE_CONFIG_DIR` and counts at most
   200,000 tokens with `CLAUDE_CODE_DISABLE_1M_CONTEXT=1`.
 

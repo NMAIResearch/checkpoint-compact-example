@@ -4,7 +4,8 @@
 // after it, a note naming the resume file is added to the conversation, where the next turn is given it whichever message
 // starts that turn, and a prompt to read the file is queued to start a turn of its own once the session is idle. Nothing
 // is kept beyond the one pending request of the running session, the main loop's turns under way, a count of its turn
-// starts and ends, queued resume prompts and a count of the changes that make a request out of date: no store, no files, no network.
+// starts, ends and stops, queued resume prompts and a count of the changes that make a request out of date: no store, no
+// files, no network.
 
 const PLUGIN = 'checkpoint-compact'
 const TOOL = 'checkpoint_compact'
@@ -23,6 +24,7 @@ const DIGEST = /^[0-9a-f]{64}$/
 // How many turn ends of the main loop a request may wait through before it is dropped.
 const MAX_WAITS = 4
 const BUSY = 'another turn of the main loop is under way'
+const STOPPED = 'a turn was stopped while the checkpoint was on its way'
 
 const DESCRIPTION =
   'Compact this conversation at a checkpoint you chose. Call it only at a clean stop, after you have written your resume ' +
@@ -54,6 +56,9 @@ const running = new Set()
 // that it waits is stored, so a turn end in that time finds nothing pending; the one holding the request compares this
 // count before it puts the request back, and tries it again at once if a turn has ended since it was decided that it waits.
 let ends = 0
+// How many of them the person stopped. A stop that comes while a request is out of pending, or is still being checked, is
+// seen by comparing this count.
+let stops = 0
 // A queued resume is needed until another main-loop turn can read its stored note.
 let starts = 0
 const queuedResumes = new Set()
@@ -255,8 +260,11 @@ function sendPrompt($, request, notedAt) {
 // the engine refused (it compacts only between turns): a refusal while busy() says a turn is under way waits for that
 // turn's end; one after a turn of the main loop ended during the call is explained by that turn, which has gone, so its
 // mark is the count when the call was made and the caller tries again at once; one with no turn seen waits once, since a
-// turn may have started that busy() has not yet seen. At most MAX_WAITS waits in all. Never throws.
-export async function attempt($, request, current = () => true, busy = () => false, mayWait = false, ended = () => 0) {
+// turn may have started that busy() has not yet seen. At most MAX_WAITS waits in all. stopped() says whether the person has
+// stopped a turn of the main loop since the request was taken: the request is then dropped before the checker and before the
+// compaction. Never throws.
+export async function attempt($, request, current = () => true, busy = () => false, mayWait = false, ended = () => 0,
+  stopped = () => false) {
   let compacted = false
   const refuse = (why, stopped = false) => {
     note($, 'not compacted: ' + why)
@@ -274,6 +282,7 @@ export async function attempt($, request, current = () => true, busy = () => fal
     return { said, wait: true, mark }
   }
   try {
+    if (stopped()) return refuse(STOPPED, true)
     if (mayWait && busy()) return hold(BUSY, ended())
     const before = stale(request, current, await $.session.id())
     if (before) return refuse(before)
@@ -281,6 +290,7 @@ export async function attempt($, request, current = () => true, busy = () => fal
     if (!verdict.ok) return refuse(verdict.reasons.join('; '))
     const checked = stale(request, current, await $.session.id())
     if (checked) return refuse(checked)
+    if (stopped()) return refuse(STOPPED, true)
     if (mayWait && busy()) return hold(BUSY, ended())
     const called = ended()
     let result
@@ -344,8 +354,9 @@ export async function compactAt($, request, current = () => true) {
 // so nothing compacts the request while the note is on its way. attempt never throws, and tell never throws.
 async function drive($, request) {
   const live = () => request.generation === generation
+  const before = stops
   for (;;) {
-    const outcome = await attempt($, request, live, () => running.size > 0, true, () => ends)
+    const outcome = await attempt($, request, live, () => running.size > 0, true, () => ends, () => stops !== before)
     if (outcome.dropped) await tellDropped($, request, live, outcome.said, outcome.stopped)
     if (!outcome.wait || !live()) return
     if (ends === outcome.mark && !request.told) {
@@ -422,6 +433,7 @@ export function register(on) {
       return { result: 'refused: give resume_path as an absolute path and resume_sha256 as 64 hex characters. Nothing changed.' }
     }
     const asked = generation
+    const before = stops
     const session = await $.session.id()
     const request = { session, resume, sha256, keep: typeof e.keep === 'string' ? e.keep : '' }
     const verdict = await check($, request)
@@ -431,6 +443,10 @@ export function register(on) {
     if (generation !== asked) {
       return { result: 'refused: the session ended or another request was accepted while this one was being checked. ' +
         'Nothing changed; call again if this is still the checkpoint.' }
+    }
+    if (stops !== before) {
+      return { result: 'refused: the turn was stopped while this checkpoint was being checked. Nothing changed; do not call ' +
+        'again for this checkpoint unless you are asked to.' }
     }
     generation += 1
     pending = { ...request, generation }
@@ -443,13 +459,15 @@ export function register(on) {
   })
 
   // A turn end of the main loop is counted, then takes the pending request, if there is one, and holds it (drive). A turn
-  // the person stopped drops the request instead, as attempt does when they stop the compaction itself.
+  // the person stopped drops the request instead, as attempt does when they stop the compaction itself. The stop is counted
+  // too, for a request that is not in pending at that moment.
   // drive and tellDropped never throw.
   on('turn.complete', async ($, e, next) => {
     const answered = await next(e)
     if (e.agentId !== undefined) return answered
     running.delete(e.turnId)
     ends += 1
+    if (e.isAborted) stops += 1
     if (pending === null) return answered
     const request = pending
     pending = null

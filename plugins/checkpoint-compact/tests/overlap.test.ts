@@ -347,6 +347,26 @@ test('a turn of the main loop that ends while the note is stored, another then u
   expect(rows(eng).filter((text) => text.includes(WAITS)).length).toBe(1)
 })
 
+test('a turn stopped while the note is stored drops the waiting checkpoint for good', async ($, on) => {
+  const clock = mock.clock(on)
+  const note = signal()
+  const eng = engine(on, { slowNote: { clock, match: WAITS, reached: note.reached } })
+  await start($)
+  await ask($)
+  await beginTurn($, eng, 't2', PEER)
+  const first = endTurn($, eng, 't1')
+  await note.started
+  eng.busy = false
+  await $.turn.complete({ turnId: 't2', answer: '', durationMs: 1, isAborted: true, reason: 'aborted', usage: null })
+  await beginTurn($, eng, 't3', PEER) // the next turn runs already when the note is stored
+  await clock.advance(1000)
+  await first
+  await endTurn($, eng, 't3')
+  expect(eng.calls).toBe(0)
+  expect(rows(eng).filter((text) => text.includes('was dropped')).length).toBe(1)
+  expect(rows(eng).join(' ')).toContain('Do not call the tool again')
+})
+
 test("a subagent's turn end while the note is stored does not make the checkpoint be tried again", async ($, on) => {
   const clock = mock.clock(on)
   const note = signal()

@@ -145,6 +145,38 @@ test('a turn the person stops drops the checkpoint for good and says so', async 
   expect(seen.notes[0]).not.toContain('write a new resume file')
 })
 
+test("a turn stopped during the call's own check leaves nothing to compact on", async ($, on) => {
+  const seen = stubs(on, { atCheck: (run) => run === 1 ? turnEnd($, stopped) : undefined })
+  await start($)
+  const r = await ask($)
+  expect(String(r.result)).toContain('refused: the turn was stopped')
+  expect(String(r.result)).toContain('unless you are asked to')
+  await turnEnd($)
+  expect(seen.compacts.length).toBe(0)
+  expect(seen.notes).toEqual([])
+})
+
+test('a turn stopped during the check at the turn end drops the checkpoint for good and says so', async ($, on) => {
+  const seen = stubs(on, { atCheck: (run) => run === 2 ? turnEnd($, { turnId: 't2', ...stopped }) : undefined })
+  await start($)
+  await ask($)
+  await turnEnd($)
+  await turnEnd($, { turnId: 't3' })
+  expect(seen.compacts.length).toBe(0)
+  expect(seen.submits).toBe(0)
+  expect(seen.notes.length).toBe(1)
+  expect(seen.notes[0]).toContain('a turn was stopped')
+  expect(seen.notes[0]).toContain('Do not call the tool again')
+})
+
+test("a stopped subagent during either check changes nothing", async ($, on) => {
+  const seen = stubs(on, { atCheck: () => turnEnd($, { ...stopped, agentId: 'agent-1' }) })
+  await start($)
+  expect(String((await ask($)).result)).toContain('accepted')
+  await turnEnd($)
+  expect(seen.compacts.length).toBe(1)
+})
+
 test("a headless session's call is refused before the checker runs; a session with a person at the prompt can call", async ($, on) => {
   const seen = stubs(on)
   await $.session.start({ cwd: '/work', surface: null, isInteractive: false })
