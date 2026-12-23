@@ -57,7 +57,8 @@ const running = new Set()
 // count before it puts the request back, and tries it again at once if a turn has ended since it was decided that it waits.
 let ends = 0
 // How many of them the person stopped. A stop that comes while a request is out of pending, or is still being checked, is
-// seen by comparing this count.
+// seen by comparing this count. A precaution: 2.1.357 reports a turn's stop only once the hooks of the turn end before it
+// are done, and it cuts a stopped turn's own tool call off.
 let stops = 0
 // A queued resume is needed until another main-loop turn can read its stored note.
 let starts = 0

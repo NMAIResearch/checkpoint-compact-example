@@ -35,10 +35,10 @@ to your own workflow before relying on it. To set it up, go to [Requirements](#r
 
 ## Requirements
 
-- Claude Code in the terminal. This version was tried on 2.1.356 only: the tests, the validation and the install passed
-  there. The documentation calls this kind of plugin a mod. It names 2.1.299 as the first version in which a subagent's
+- Claude Code in the terminal. The tests, the validation and the install of this version passed on 2.1.357, and on no
+  other. The documentation calls this kind of plugin a mod. It names 2.1.299 as the first version in which a subagent's
   turn says that it is one, and the plugin relies on that. For the other calls the plugin makes, `session.compact` and
-  `session.append` among them, it gives no lowest version. The package also ran in isolated terminal sessions of 2.1.356,
+  `session.append` among them, it gives no lowest version. The package also ran in isolated terminal sessions of 2.1.357,
   against a scripted stand-in for the API and with no model.
 - Linux. The checker reads where an open file is from `/proc/self/fd`, and the reminder locks its state with `fcntl`.
 - Python 3, standard library only, for the checker and the reminder. Their tests passed with 3.11, 3.14 and 3.15;
@@ -114,8 +114,7 @@ those two rules for the real path as well; `readlink -f ~/.local/state/checkpoin
    the request waits for the next turn end, four times at most in all. A subagent's turn end does nothing. A call
    accepted after an earlier one replaces it; when two calls are checked at the same time, the first to be accepted
    stands and the other is refused. The session's end drops the request, but a compaction already asked of Claude Code
-   is not called back. Pressing Esc drops it too: in the turn it waits for, in a turn that runs while it is being checked, or
-   during the compaction. When an accepted
+   is not called back. Pressing Esc drops it too, in the turn it waits for or during the compaction. When an accepted
    request is dropped and the session goes on, a note with the reason is added to the conversation; after Esc it says not
    to call again for that checkpoint unless asked. It is read at the next turn; an idle session is not woken.
 4. The plugin asks Claude Code to compact the conversation, with instructions that the summary begin with a line
@@ -238,8 +237,11 @@ Version numbers are the Claude Code versions each was seen on.
 - In a headless session (`claude -p`) Claude Code refuses a plugin's compaction; in an interactive session it runs. Seen
   on 2.1.317, 2.1.318 and 2.1.356, with a local stand-in for the API. The tool therefore refuses a headless call. Up to
   0.3.0 it accepted one, and a run that ended its turn for it stopped there with nothing compacted.
-- That Esc stopped a compaction is known only by Claude Code's words, "Compaction canceled.", as 2.1.356 has them; no page
-  gives them. Where a version says it otherwise, the compaction is tried once more when the next turn ends.
+- An Esc between the turn's end and the compaction comes too late. The checker runs then, for about 30 milliseconds, and
+  Claude Code tells the plugin of a stop only afterwards. Press Esc again while the conversation is being compacted. Seen on
+  2.1.357, with a checker slowed down on purpose.
+- That Esc stopped a compaction is known only by Claude Code's words, "Compaction canceled.", as 2.1.356 and 2.1.357 have
+  them; no page gives them. Where a version says it otherwise, the compaction is tried once more when the next turn ends.
 - When an interactive session loads the plugin from a folder (`--plugin-dir`), Claude Code writes type files into
   `.claude-plugin/types/` in that folder, which ignores itself in git (its `.gitignore` holds `*`). Their bytes can
   change with no change to the plugin, and a headless start does not write them. Seen on 2.1.318. The plugin's
@@ -319,8 +321,8 @@ to break it, and its findings were mended. Before release, Gemini 4 Neon, a mode
 version, and then the mends that followed from its reading. The changes:
 
 - A call of the tool by a subagent or in a headless session is refused.
-- A checkpoint dropped after it was accepted is told to the session, with the reason. Esc drops it, in a
-  turn, during a check or during the compaction.
+- A checkpoint dropped after it was accepted is told to the session, with the reason. Esc drops it, in the
+  turn or during the compaction.
 - The reminder starts afresh after each compaction. It reads the settings in `CLAUDE_CONFIG_DIR` and counts at most
   200,000 tokens with `CLAUDE_CODE_DISABLE_1M_CONTEXT=1`.
 
