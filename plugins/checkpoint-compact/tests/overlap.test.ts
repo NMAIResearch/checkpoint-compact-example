@@ -1,5 +1,5 @@
-// Tests for turns of the main loop that end while the plugin holds a request: while a turn-end attempt on it is under way,
-// or while the note that it waits is being stored (findings F01 and F02 of the independent review of 0.1.1), run with
+// Tests for turns of the main loop that end while the plugin holds a request: while a turn-end attempt on it is under way
+// (F01 below), or while the note that it waits is being stored (F02 below). Run with
 // `claude plugin test`. The stubs stand for the engine as Claude Code 2.1.306's declarations describe it, as in
 // queued-prompt.test.ts: a plugin's $.prompt.submit waits in a queue until the session is idle; $.session.compact is
 // refused while a turn runs (the compaction hook throws, which reaches the plugin as a rejected call). The test body plays
@@ -16,7 +16,7 @@
 // turn of the main loop that ends while it is being stored is not lost: the checkpoint is then tried again at once, or
 // waits for the turn that is under way by then; a subagent's turn end does not count; a session that ends meanwhile keeps
 // nothing. The note says when it is out of date, so one stored after a newer checkpoint's compaction says so. This file
-// imports nothing from the plugin, so it runs unchanged against 0.1.1, where it reproduces F01 and F02.
+// imports nothing from the plugin, so it also runs against another version of it.
 import { expect, mock, test } from 'claude-code/testing'
 
 const SID = 'session-under-test'

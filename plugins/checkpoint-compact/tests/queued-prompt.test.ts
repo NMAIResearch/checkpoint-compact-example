@@ -1,4 +1,4 @@
-// Tests for the queued-prompt defect, run with
+// Tests for the prompt queued after a compaction, run with
 // `claude plugin test`. The stubs stand for the engine as Claude Code 2.1.306's declarations describe it: a plugin's
 // $.prompt.submit waits in a queue until the session is idle and is never folded into a running turn; a peer's message
 // can take the turn first; $.session.compact is refused while a turn runs (here the compaction hook throws, which reaches
@@ -11,14 +11,13 @@
 // seen waits once and is then tried again, and one refused twice is dropped with a transcript line; a request waits
 // through at most four turn ends; a waiting request gives way to a newer one and to the session's end; turns seen before
 // the session's end do not hold a later request; a subagent's turn does not hold the session; the note and the prompt are
-// each sent only while the request is current; a note that cannot be added, or is refused, leaves the prompt to go. This file imports only what the plugin exported before this change,
-// so it also runs against the earlier register.js.
+// each sent only while the request is current; a note that cannot be added, or is refused, leaves the prompt to go.
 import { expect, mock, test } from 'claude-code/testing'
 import { compactAt } from '../hooks/register.js'
 
 const SID = 'session-under-test'
-const RESUME = '/home/user/.local/state/checkpoint-compact/lead/RESUME_2000-01-01_1100.md'
-const OTHER = '/home/user/.local/state/checkpoint-compact/lead/RESUME_2000-01-01_1130.md'
+const RESUME = '/home/someone/.local/state/checkpoint-compact/lead/RESUME_2000-01-01_1100.md'
+const OTHER = '/home/someone/.local/state/checkpoint-compact/lead/RESUME_2000-01-01_1130.md'
 const DIGEST = 'a'.repeat(64)
 const TOOL = 'mcp__checkpoint-compact__checkpoint_compact'
 const PEER = 'Another Claude session sent a message: the audit figures are in.'
@@ -290,7 +289,7 @@ function fakeHost(opts: { compact?: () => any; append?: (p: any) => any; onId?: 
         return opts.append ? opts.append(p) : { message: p.message, uuid: 'u1' }
       },
     },
-    plugin: { name: 'checkpoint-compact', root: '/home/user/plugins/checkpoint-compact' },
+    plugin: { name: 'checkpoint-compact', root: '/home/someone/plugins/checkpoint-compact' },
     env: { get: async (_name: string) => undefined },
     process: { run: async () => ({ exitCode: 0, stdout: JSON.stringify({ ok: true, reasons: [] }), stderr: '' }) },
     prompt: { submit: (p: any) => { submits.push(p.text); return Promise.resolve({ text: p.text }) } },

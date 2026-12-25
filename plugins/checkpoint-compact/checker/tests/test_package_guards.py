@@ -1,4 +1,4 @@
-"""Three guards no earlier test held, the future-date refusal's wording, and the pointer's records folder when it is a
+"""Three guards, the wording of the refusal for a date in the future, and the pointer's records folder when it is a
 symlink. A file dated more than 60 seconds ahead of the clock is refused, with the seconds rounded up in the reason,
 and one dated less is accepted; the reminder's state folder must be writable by its owner alone, and one that others
 may read is accepted; the reminder's window is at most 1,000,000,000 tokens; the pointer opens a records folder that

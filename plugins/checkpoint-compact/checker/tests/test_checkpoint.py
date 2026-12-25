@@ -14,7 +14,7 @@ whole UUID-shaped id. CRLF counts as one line; a sentence-ending full stop is ac
 the writer's own file. The synthetic header forms, window edges, token boundaries and decoding cases exercise
 the same rule through both entry points.
 
-Added after the first independent review: the verdict holds for one file identity, so a path retargeted outside the root,
+The verdict holds for one file identity, so a path retargeted outside the root,
 a file that grows before it is read, a file rewritten or replaced after it is read and a symlink repointed after it is
 read are all refused (the interleavings are scheduled at the moment the file is opened or read, through pathname and
 descriptor calls alike, so the same tests apply to either way of reading); an unreadable file is refused in JSON, and so
@@ -25,7 +25,7 @@ and names that are not printable UTF-8, skips files dated in the future, does no
 start or swapped in as a file is opened or read, says when the session id is unusable, and exits 0 whatever Unicode its
 input, root or file names hold, after an unexpected error and when its output cannot be written.
 
-Added after the re-check of that repair: the pointer neither names a file whose folder became a symlink while the file
+The pointer neither names a file whose folder became a symlink while the file
 was read, nor reads a file through a folder replaced by a symlink just before the open; and a real process whose output
 pipe has no reader still exits 0.
 """

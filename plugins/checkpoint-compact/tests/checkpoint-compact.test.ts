@@ -6,7 +6,7 @@
 // leaves one transcript line; a request is used once, a second call replaces the first, and the session's end drops it;
 // missing fields are refused without running the checker; the checker runs as an argument list.
 //
-// Added after the first independent review: only a finished compaction ({ messages: [...] } with no skip, the shape
+// Also: only a finished compaction ({ messages: [...] } with no skip, the shape
 // Claude Code 2.1.301 resolves with) counts, and any other answer submits nothing; a request that goes out of date while
 // the turn-end check runs (the session ends, another session answers, or a new request comes in) is not compacted, and a
 // session that changes after the compaction gets no prompt; a session that ends while the tool call's own check runs
@@ -14,15 +14,15 @@
 // that cannot be written and an error that cannot be shown never end in an escaped error, and each ends in a transcript
 // line wherever one can be written (a transcript write that fails is dropped).
 //
-// Added after the re-check of that repair: the last check sits right before each action with no wait between, so a
+// And: the last check sits right before each action with no wait between, so a
 // request that goes out of date just after that check, while the mod waits to resume, is never compacted on and never
 // gets the prompt.
 import { expect, mock, test } from 'claude-code/testing'
 import { compactAt } from '../hooks/register.js'
 
 const SID = 'session-under-test'
-const RESUME = '/home/user/.local/state/checkpoint-compact/lead/RESUME_2000-01-01_1100.md'
-const OTHER = '/home/user/.local/state/checkpoint-compact/lead/RESUME_2000-01-01_1130.md'
+const RESUME = '/home/someone/.local/state/checkpoint-compact/lead/RESUME_2000-01-01_1100.md'
+const OTHER = '/home/someone/.local/state/checkpoint-compact/lead/RESUME_2000-01-01_1130.md'
 const DIGEST = 'a'.repeat(64)
 const TOOL = 'mcp__checkpoint-compact__checkpoint_compact'
 // The plugin's own folder: this file is in its tests/ folder.
@@ -356,7 +356,7 @@ function fakeHost(opts: Fake = {}) {
         return opts.result ? opts.result() : { messages: [{ role: 'user', text: 'summary', toolUses: [] }] }
       },
     },
-    plugin: { name: 'checkpoint-compact', root: '/home/user/plugins/checkpoint-compact' },
+    plugin: { name: 'checkpoint-compact', root: '/home/someone/plugins/checkpoint-compact' },
     env: { get: async (_name: string) => undefined },
     process: {
       run: async () => {
